@@ -1,636 +1,424 @@
-
-/* Dump contents of Tops-10 BACKUP tapes, which have been read
-   into a disk file. The "known good" way to do this is to use the
-   unix utility "dd", and a command line something like this:
-
-   dd if=/dev/rmt0 of=data ibs=2720 obs=2720 conv=block
-
-   the key thing is that this program expects a fixed block size of
-   2720 bytes.  If the tape actually has some other format, this 
-   program probably won't succeed.  You can use the unix utility "tcopy"
-   to inspect the contents of the tape.
-
-   Here's the tcopy output from a good tape:
-
-   tcopy /dev/rmt0 
-   file 0: block size 2720: 9917 records
-   file 0: eof after 9917 records: 26974240 bytes
-   eot
-   total length: 26974240 bytes
-
-*/
-
-#include <stdio.h>
+/* Dump contents of TOPS-10 BACKUP tapes. See backup.txt and backup.h.
+   Core-dump tape words use five frames, with four bits in the last frame. */
 #include <ctype.h>
-#include <sys/types.h>
-#include <sys/stat.h>
+#include <errno.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <inttypes.h>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#include <windows.h>
+#else
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 #include "backup.h"
 
-#define bool long
-#define false 0
-#define true 1
+enum { HEADER = 32, DATA = 512, RAW = (HEADER + DATA) * 5, FIELD = 256 };
+static unsigned char raw[RAW];
+static uint64_t words[HEADER + DATA];
+static uint64_t *const data = words + HEADER;
+static unsigned right(uint64_t w) { return (unsigned)(w & 0777777); }
+static unsigned left(uint64_t w) { return (unsigned)(w >> 18); }
 
-#define RAWSIZE (5*(32+512))
+typedef struct {
+    char device[FIELD], dir[FIELD], sub[5][FIELD], name[FIELD], ext[FIELD];
+    char canonical[9 * FIELD + 16], leaf[2 * FIELD + 2];
+    uint64_t length;
+    unsigned bits, allocation, mode;
+} member;
 
-#define endof(s) (strchr(s, (char) 0))
+static bool framed, detected, lastmark, binary, eightbit, flat, tree;
+static int verbose;
+static FILE *source, *out;
+static char output[9 * FIELD + 16];
+#ifdef _WIN32
+static char staging[MAX_PATH];
+#else
+static char staging[64];
+#endif
 
-FILE* source;			/* Source "tape". */
-
-bool eightbit = false;		/* Status of -8 (eight-bit) flag. */
-bool copytape = false;		/* Status of -c (copytape fmt) flag. */
-bool buildtree = false;		/* Status of -d (build trees) flag. */
-bool interchange = false;	/* Status of -i (interchange) flag. */
-bool binary = false;		/* Status of -b (binary) flag. */
-bool timfmt = false;		/* Status of -m (mts format) flag. */
-long verbose = 0;		/* Status of -v (verbose) flag. */
-
-char** argfiles;		/* File spec's to extract. */
-long argcount;			/* Number of them. */
-
-unsigned char rawdata[RAWSIZE];	/* Raw data for a tape block. */
-
-long headlh[32], headrh[32];	/* Header block from tape. */
-long datalh[512], datarh[512];	/* Data block from tape. */
-
-long prevSEQ;			/* SEQ number of previous block. */
-long currentfilenumber;
-
-char deferbyte;			/* Defered byte for output. */
-long defercount;			/* Count of defered output bytes. */
-
-bool extracting;
-FILE* destination;
-
-/* Tape information: */
-
-char systemname[100];
-char savesetname[100];
-
-/* File information: */
-
-long a_bsiz;				/* For now. */
-long a_alls;
-long a_mode;
-long a_leng;
-
-char filedev[100];		/* Device: */
-char filedir[100];		/* [ufd] */
-char filename[100];		/* file name. */
-char fileext[100];		/* extension. */
-
-char filespec[7][100];		/* [0]: device:ufd. */
-				/* [1-5]: sfd's, stored directly here. */
-				/* [6]: file.ext */
-
-char cname[100];		/* Canonical name. */
-
-/* unpackheader unpacks the header block from the raw stream. */
-
-void unpackheader() {
-  unsigned char* rawptr;
-  long i, left, right;
-  unsigned char c;
-
-  rawptr = &rawdata[0];
-
-  for (i = 0; i < 32; i++) {
-    left = *(rawptr++) << 10;
-    left |= *(rawptr++) << 2;
-    left |= (c = *(rawptr++)) >> 6;
-    right = (c & 077) << 12;
-    right |= *(rawptr++) << 4;
-    right |= *(rawptr++) & 017;
-    headlh[i] = left;
-    headrh[i] = right;
-	if(verbose>1) {printf("\n%i l=%d, r=%d",i,left,right);}
-  }
-}
-
-/* unpackdata unpacks the data block from the raw stream. */
-
-void unpackdata() {
-  unsigned char* rawptr;
-  long i, left, right;
-  unsigned char c;
-
-  rawptr = &rawdata[32*5];
-
-  for (i = 0; i < 512; i++) {
-    left = *(rawptr++) << 10;
-    left |= *(rawptr++) << 2;
-    left |= (c = *(rawptr++)) >> 6;
-    right = (c & 077) << 12;
-    right |= *(rawptr++) << 4;
-    right |= *(rawptr++) & 017;
-    datalh[i] = left;
-    datarh[i] = right;
-  }
-}
-
-/* pars_36bits reads 36 bits from a machine word. */
-
-void pars_36bits(index, store)
-long index;
-char *store;
+static int fail(const char *message)
 {
-  long l, r;
-
-  l = datalh[index];
-  r = datarh[index];
-
-  store[0] = r & 0377;
-  store[1] = (r >> 8) & 0377;
-  store[2] = ((r >> 16) & 03) | ((l << 2) & 0374);
-  store[3] = (l >> 6) & 0377;
-  store[4] = (l >> 14) & 017;
-  store[5] = store[6] = store[7] = 0;
+    fprintf(stderr, "backup: %s\n", message);
+    return -1;
 }
 
-/* pars_5chars reads five ASCII chars from a machine word. */
-
-void pars_5chars(index, store)
-long index;
-char* store;
+static uint32_t le32(const unsigned char *p)
 {
-  long l, r;
-
-  l = datalh[index];
-  r = datarh[index];
-
-  store[0] = (0177 & (l >> 11));
-  store[1] = (0177 & (l >> 4));
-  store[2] = (0177 & ((l << 3) | ((r >> 15) & 017)));
-  store[3] = (0177 & (r >> 8));
-  store[4] = (0177 & (r >> 1));
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
-/* pars_asciz stores asciz text from data */
-
-void pars_asciz(index, store)
-long index;
-char* store;
+/* A raw record starts with a 36-bit record type (1..8). A framed record
+   starts with a little-endian length, or a standalone tape mark. */
+static int readblock(void)
 {
-  long words;
-
-  words = datarh[index++];
-  while ((words--) > 0) {
-    pars_5chars(index++, store);
-    store += 5;
-  }
-  *store = (char) 0;
-}
-
-/* pars_o_name parses an o$name block from data. */
-
-void pars_o_name(index)
-long index;
-{
-  long lastw;
-
-  lastw = index + datarh[index];
-  ++index;
-  while (index < lastw) {
-    switch (datalh[index]) {
-    case 0:  index = lastw; break;
-    case 1:  pars_asciz(index, filedev);  break;
-    case 2:  pars_asciz(index, filename); break;
-    case 3:  pars_asciz(index, fileext);  break;
-    case 32: pars_asciz(index, filedir);  break;
-    case 33: pars_asciz(index, filespec[1]); break;
-    case 34: pars_asciz(index, filespec[2]); break;
-    case 35: pars_asciz(index, filespec[3]); break;
-    case 36: pars_asciz(index, filespec[4]); break;
-    case 37: pars_asciz(index, filespec[5]); break;
+    unsigned char marker[4], trailer[4];
+    for (;;) {
+        size_t n = fread(marker, 1, 4, source);
+        if (!n && feof(source) && !ferror(source)) return 0;
+        if (n != 4) return fail("incomplete record header");
+        uint32_t length = le32(marker);
+        if (!detected) {
+            int next = fgetc(source);
+            if (next != EOF && ungetc(next, source) == EOF) return fail("cannot read prefix");
+            framed = length != 0 || next < T_LABEL || next > T_CONT;
+            detected = true;
+        }
+        if (!framed) {
+            memcpy(raw, marker, 4);
+            if (fread(raw + 4, 1, RAW - 4, source) != RAW - 4) return fail("short raw record");
+        } else {
+            if (length == UINT32_MAX || (length == 0 && lastmark)) return 0;
+            lastmark = length == 0;
+            if (lastmark) continue;
+            if (length != RAW) return fail("expected a 2720-byte BACKUP record");
+            if (fread(raw, 1, RAW, source) != RAW || fread(trailer, 1, 4, source) != 4 ||
+                le32(trailer) != length) return fail("incomplete record or unequal trailer");
+        }
+        break;
     }
-    index += datarh[index];
-  }
+    for (size_t i = 0; i < HEADER + DATA; ++i) {
+        const unsigned char *p = raw + 5 * i;
+        words[i] = ((uint64_t)p[0] << 28) | ((uint64_t)p[1] << 20) |
+                   ((uint64_t)p[2] << 12) | ((uint64_t)p[3] << 4) | (p[4] & 15);
+        if (verbose > 1 && i < HEADER)
+            printf("\n%zu l=%u, r=%u", i, left(words[i]), right(words[i]));
+    }
+    if (words[G_TYPE] < T_LABEL || words[G_TYPE] > T_CONT ||
+        words[G_LND] > DATA || words[G_SIZE] > DATA - words[G_LND])
+        return fail("invalid BACKUP record fields");
+    return 1;
 }
 
-void pars_o_attr(index)
-long index;
+static int asciz(size_t at, size_t end, char *dest, size_t capacity)
 {
-  /* parse off file attribute block */
-  ++index;
-  a_bsiz = datarh[index + A_BSIZ];	/* for now... */
-  a_alls = datarh[index + A_ALLS];	/* for now... */
-  a_mode = datarh[index + A_MODE];	/* for now... */
-  a_leng = datarh[index + A_LENG];	/* for now... */
-}
-
-void pars_o_dirt(index)
-long index;
-{
-  /* parse off directory attribute block */
-}
-
-void pars_o_sysn(index)
-long index;
-{
-  pars_asciz(index, systemname);
-}
-
-void pars_o_ssnm(index)
-long index;
-{
-  pars_asciz(index, savesetname);
-}
-
-void zerotapeinfo() {
-  systemname[0] = (char) 0;
-  savesetname[0] = (char) 0;
-}
-
-void zerofileinfo() {
-
-  filedev[0]  = (char) 0;
-  filedir[0]  = (char) 0;
-  filename[0] = (char) 0;
-  fileext[0]  = (char) 0;
-
-  filespec[0][0] = (char) 0;
-  filespec[1][0] = (char) 0;
-  filespec[2][0] = (char) 0;
-  filespec[3][0] = (char) 0;
-  filespec[4][0] = (char) 0;
-  filespec[5][0] = (char) 0;
-  filespec[6][0] = (char) 0;
-
-  cname[0] = (char) 0;
-}
-
-/* unpackinfo picks non-data information from data block. */
-
-void unpackinfo() {
-  long index;
-
-  unpackdata();
-
-  index = 0;
-  while (index < headrh[G_LND]) {
-    switch (datalh[index]) {
-    case 1: pars_o_name(index); break;
-    case 2: pars_o_attr(index); break;
-    case 3: pars_o_dirt(index); break;
-    case 4: pars_o_sysn(index); break;
-    case 5: pars_o_ssnm(index); break;
-    }
-    index += datarh[index];
-  }
-}
-
-void printtapeinfo() {
-  if (verbose) {
-    if (*savesetname != (char) 0) printf("Saveset name: %s\n", savesetname);
-    if (*systemname != (char) 0) printf("Written on: %s\n", systemname);
-  }
-}
-
-void downcase(s)
-char* s;
-{
-  while (*s != (char) 0) {
-    if (isupper(*s)) *s = tolower(*s);
-    s++;
-  }
-}
-
-void buildfilenames() {
-  long i;
-
-  if (*filedev != (char) 0)
-    sprintf(filespec[0], "%s:%s", filedev, filedir);
-  else
-    sprintf(filespec[0], "%s", filedir);
-
-  sprintf(filespec[6], "%s.%s", filename, fileext);
-
-  for(i = 0; i < 7; i++)
-    downcase(filespec[i]);
-
-  sprintf(cname, "%s", filespec[0]);
-  for(i = 1; i < 6; i++) {
-    if (*filespec[i] != (char) 0) sprintf(endof(cname), ".%s", filespec[i]);
-  }
-  if (*cname != (char) 0)
-    sprintf(endof(cname), "..%s", filespec[6]);
-  else
-    sprintf(cname, "%s", filespec[6]);
-
-}
-
-void printfileinfo() {
-
-  buildfilenames();
-  printf("%3d  %s", currentfilenumber, cname);
-  if (verbose) {
-     printf(" (%d) alloc:%d, mode:%o, len:%d", a_bsiz, a_alls, a_mode, a_leng);
-  }
-  printf("\n");
-}
-
-/* readblock reads one logical block from the input stream. */
-/* The header is unpacked into head{l,r}; the data is not. */
-
-long blockn=0;
-
-void readblock() {
-  long i, bytes;
-  unsigned char bc[4];
-
-  i = fread(bc, sizeof(char), 4, source);
-  if (i == 0) return;
-  bytes = ((long) bc[1] << 8) | (bc[0]);
-  if (bytes == 0) return;
-  if (bytes != RAWSIZE)
-	  fprintf(stderr, "backup: incorrect block size = %d\n", bytes);
-  i = fread(rawdata, sizeof(char), RAWSIZE, source);
-  blockn++;
-  while (i++ < RAWSIZE) rawdata[i] = (char) 0;
-  fread(bc, sizeof(char), 4, source);
-  unpackheader();
-}
-
-/* Disk file output routines: */
-
-void WriteBlock() {
-  char buffer[5*512];
-  char binbuf[8*512];
-  long bufpos, index;
-
-  for (index = 0; index < 5*512; index++) buffer[index] = 0;
-  for (index = 0; index < 8*512; index++) binbuf[index] = 0;
-
-  unpackdata();
-  if (binary) {
-    for (index = headrh[G_LND], bufpos = 0;
-       index < (headrh[G_LND] + headrh[G_SIZE]); index++) {
-	  pars_36bits(index, &binbuf[bufpos]);
-	  bufpos += 8;
-	}
-    (void) fwrite(binbuf, sizeof(char), bufpos, destination);
-  }
-  else {
-    for (index = headrh[G_LND], bufpos = 0;
-       index < (headrh[G_LND] + headrh[G_SIZE]); index++) {
-      pars_5chars(index, &buffer[bufpos]);
-      bufpos += 5;
-    }
-
-    if (headlh[G_FLAGS] & GF_EOF) {
-      for (index = 1; (index < (eightbit ? 4 : 5)) && (bufpos > 0); index++) {
-        if (buffer[bufpos - 1] == (char) 0) bufpos--;
-      }
-    }
-    (void) fwrite(buffer, sizeof(char), bufpos, destination);
-  }
-}
-
-/* OpenOutput opens the output file, according to -d and -i flags. */
-
-bool OpenOutput() {
-
-  struct stat statbuf;
-  char oname[100];
-  long i;
-
-  defercount = 0;
-
-  if (interchange) {
-	destination = fopen(filespec[6], (binary? "wb": "w"));
-  } else if (!buildtree) {
-	for (i = 0; (i < sizeof (cname)) && cname[i]; i++)
-		if (cname[i] == ':') cname[i] = '.';
-    destination = fopen(cname, (binary? "wb": "w"));
-  } else {
-/*    for(i = 0, oname[0] = (char) 0; i < 6; i++) {
-      if (*filespec[i] == (char) 0) break;
-      sprintf(endof(oname), "%s", filespec[i]);
-      if (stat(oname, &statbuf) != 0) {
-	if (mkdir(oname, 0777) != 0) {
-	  fprintf(stderr, "backup: cannot create %s/\n", oname);
-	  return(false);
-	}
-      }
-      sprintf(endof(oname), "/");
-    }
-    sprintf(endof(oname), "%s", filespec[6]);
-    destination = fopen(oname, (binary? "wb": "w")); */
-	  fprintf(stderr, "backup: tree mode not supported\n");
-	  return(false);
-  }
-
-  return(destination != NULL);
-}
-
-void CloseOutput() {
-  /* Close output file after us. */
-}
-
-/* Argmatch checks if the current file matches the given argument: */
-
-bool argmatch(arg)
-char* arg;
-{
-  long target;
-  char* f;
-  char* p;
-  char* s;
-
-  if (*arg == '#') {
-    (void) sscanf(arg, "#%d", &target);
-    return(target == currentfilenumber);
-  }
-
-  if (*arg == '*') return(1);
-
-  for (f = cname; *f != (char) 0; f++) {
-    for (p = f, s = arg; (*s != (char) 0) && (*p == *s); p++, s++);
-    if (*s == (char) 0) return (true);
-  }
-  return (false);
-}
-
-/* doextract performs the job of "backup -x ..." */
-
-void doextract() {
-  long i;
-
-  currentfilenumber = 0;
-  extracting = false;
-  while (!feof(source)) {
-    readblock();
-    if (headrh[G_SEQ] == prevSEQ) continue;
-
-    if (headrh[G_TYPE] == T_FILE) {
-      if (headlh[G_FLAGS] & GF_SOF) {
-	currentfilenumber++;
-	zerofileinfo();
-	unpackinfo();
-	buildfilenames();
-	for (i = 0; i < argcount; i++) {
-	  if (argmatch(argfiles[i])) {
-	    if (*argfiles[i] == '#') {
-	      /* Maybe do a pure shift here? */
-	      argfiles[i] = argfiles[--argcount];
-	    }
-	    extracting = true;
-	    break;
-	  }
-	}
-	if (extracting) {
-	  if (OpenOutput()) {
-	    if (verbose) {
-	      printf("Extracting %s", cname);
-	      fflush(stdout);
-	    }
-	  } else {
-	    fprintf(stderr, "backup: can't open %s for output\n", cname);
-	    extracting = false;
-	  }
-	}
-      }
-      if (extracting) {
-	WriteBlock();
-	if (headlh[G_FLAGS] & GF_EOF) {
-	  (void) fclose(destination);
-	  extracting = false;
-	  if (verbose) printf("\n");
-	  if (argcount == 0)
-	    break;
-	}
-      }
-    }
-    prevSEQ = headrh[G_SEQ];
-  }
-}
-
-/* dodirectory performs the job of "backup -t ..." */
-
-void dodirectory() {
-
-  currentfilenumber = 0;
-
-  while (!feof(source)) {
-    readblock();
-    if (headrh[G_SEQ] == prevSEQ) continue;
-
-    if (headrh[G_TYPE] == T_BEGIN) {
-      zerotapeinfo();
-      unpackinfo();
-      printtapeinfo();
-    }
-    if (headrh[G_TYPE] == T_FILE) {
-      if (headlh[G_FLAGS] & GF_SOF) {
-	++currentfilenumber;
-	zerofileinfo();
-	unpackinfo();
-	printfileinfo();
-      }
-    }
-    prevSEQ = headrh[G_SEQ];
-  }
-}
-
-/* command decoder and dispatcher */
-
-bool checkarg(arg)
-char* arg;
-{
-  long i;
-  char c;
-
-  if (*arg == '#') {
-    if (sscanf(arg, "#%d%c", &i, &c) != 1) {
-      fprintf(stderr, "backup: bad argument: %s\n", arg);
-      return(true);
-    }
-  }
-  return(false);
-}
-
-
-int main(argc, argv)
-long argc;
-char* argv[];
-{
-  long i;
-  char* s, tapetype[4];
-  bool namenext = false;
-  bool actgiven = false;
-  char action;
-  char* inputname = NULL;
-
-  if (--argc > 0) {
-    for (s = *(++argv); *s != (char) 0; s++)
-      switch(*s) {
-      case '-':
-	break;
-      case '8':
-	eightbit = true;  break;
-	  case 'b':
-	binary = true; break;
-      case 'c':
-	copytape = true; break;
-      case 'd':
-	buildtree = true;  break;
-      case 'f':
-	namenext = true;  break;
-      case 'i':
-	interchange = true;  break;
-      case 'm':
-	timfmt = true; break;
-      case 't':
-      case 'x':
-	action = *s;  actgiven = true;  break;
-      case 'v':
-	  verbose++;  break;
-      default:
-	fprintf(stderr, "backup: bad option %c\n", *s);
-	return 0;
-      }
-  }
-  if (namenext) {
-    if (--argc > 0)
-      inputname = *(++argv);
-    else {
-      fprintf(stderr, "backup: input file name missing\n");
-      return 0;
-    }
-  }
-
-  argfiles = ++argv;		/* Keep rest of arguments. */
-  argcount = --argc;		/* ... and count 'em. */
-
-  for (i = 0; i < argcount; i++) {
-    if (checkarg(argfiles[i])) {
-		fprintf(stderr, "backup: error in argument %d = %s\n", i, argfiles[i]);
-		return 0;  }  }
-
-  if (inputname == NULL) {
-    /* Use environment var. TAPE here? */
-    fprintf(stderr, "backup: no input file given\n");
+    size_t used = 0;
+    for (; at < end; ++at)
+        for (int shift = 29; shift >= 1; shift -= 7) {
+            char c = (char)((data[at] >> shift) & 0177);
+            if (!c) goto done;
+            if (used + 1 >= capacity) return fail("name or description too long");
+            dest[used++] = c;
+        }
+done:
+    dest[used] = 0;
     return 0;
-  }
-
-  if (strcmp(inputname, "-") != 0) {
-    if ((source = fopen(inputname, "rb")) == NULL) {
-      fprintf(stderr, "backup: can't open %s for input\n", inputname);
-      return 0;
-    }
-	fprintf (stderr, "backup: opening %s for input\n", inputname);
-	if (timfmt) fread (tapetype, sizeof(char), 4, source);
-  } else {
-    source = stdin;
-  }
-
-  switch (action) {
-  case 't': dodirectory(); break;
-  case 'x': doextract(); break;
-  default:
-    fprintf(stderr, "backup: internal error in program\n");
-    return 0;
-  }
-
 }
 
+static int info(member *m)
+{
+    size_t end = (size_t)words[G_LND];
+    for (size_t i = 0; i < end;) {
+        unsigned size = right(data[i]), type = left(data[i]);
+        if (!size || size > end - i) return fail("invalid metadata length");
+        size_t limit = i + size;
+        if (type == O_NAME) {
+            for (size_t j = i + 1; j < limit && left(data[j]);) {
+                unsigned tag = left(data[j]), n = right(data[j]);
+                if (!n || n > limit - j) return fail("invalid name field length");
+                char *field = NULL;
+                switch (tag) {
+                case 1: field = m->device; break;
+                case 2: field = m->name; break;
+                case 3: field = m->ext; break;
+                case 32: field = m->dir; break;
+                default: if (tag >= 33 && tag <= 37) field = m->sub[tag - 33];
+                }
+                if (field && asciz(j + 1, j + n, field, FIELD)) return -1;
+                j += n;
+            }
+        } else if (type == O_ATTR) {
+            if (size < 2 + A_BSIZ) return fail("short attributes");
+            m->bits = right(data[i + 1 + A_BSIZ]);
+            m->allocation = right(data[i + 1 + A_ALLS]);
+            m->mode = right(data[i + 1 + A_MODE]);
+            m->length = data[i + 1 + A_LENG];
+        } else if (verbose && (type == O_SYSNAME || type == O_SAVESET)) {
+            char text[DATA * 5 + 1];
+            if (asciz(i + 1, limit, text, sizeof text)) return -1;
+            if (*text) printf("%s: %s\n", type == O_SYSNAME ? "Written on" : "Saveset name", text);
+        }
+        i = limit;
+    }
+    return 0;
+}
+
+static void lowercase(char *s)
+{
+    for (; *s; ++s) *s = (char)tolower((unsigned char)*s);
+}
+
+static void names(member *m)
+{
+    /* Each component has its own FIELD-byte bound. The composite buffers
+       reserve space for every component and the separators. */
+    snprintf(m->leaf, sizeof m->leaf, "%s.%s", m->name, m->ext);
+    snprintf(m->canonical, sizeof m->canonical, "%s%s%s",
+             m->device, *m->device ? ":" : "", m->dir);
+    for (unsigned i = 0; i < 5; ++i) {
+        if (*m->sub[i]) { strcat(m->canonical, "."); strcat(m->canonical, m->sub[i]); }
+    }
+    if (*m->canonical) strcat(m->canonical, "..");
+    memmove(m->canonical + strlen(m->canonical), m->leaf, strlen(m->leaf) + 1);
+    lowercase(m->canonical);
+    lowercase(m->leaf);
+}
+
+/* Extract a single host filename. Directory separators, streams and device
+   names on the tape must never become host paths. */
+static bool safe_name(const char *name)
+{
+    size_t n = strlen(name);
+    if (!n || n > 255 || name[n-1] == '.' || name[n-1] == ' ' ||
+        strpbrk(name, "/\\:\"*?<>|")) return false;
+    for (size_t i = 0; i < n; ++i) if ((unsigned char)name[i] < 32) return false;
+    size_t stem = strcspn(name, ".");
+    while (stem && name[stem-1] == ' ') --stem;
+    const char *reserved[] = {"aux","prn","nul","con","clock$","conin$","conout$"};
+    for (size_t i = 0; i < sizeof reserved / sizeof *reserved; ++i)
+        if (strlen(reserved[i]) == stem && !strncmp(name, reserved[i], stem)) return false;
+    return !(stem == 4 && (!strncmp(name,"com",3) || !strncmp(name,"lpt",3)) &&
+             name[3] >= '0' && name[3] <= '9');
+}
+
+static bool same_input(FILE *other)
+{
+#ifdef _WIN32
+    BY_HANDLE_FILE_INFORMATION a, b;
+    HANDLE h = (HANDLE)_get_osfhandle(_fileno(source));
+    if (GetFileType(h) == FILE_TYPE_PIPE) return false;
+    return !GetFileInformationByHandle(h, &a) ||
+        !GetFileInformationByHandle((HANDLE)_get_osfhandle(_fileno(other)), &b) ||
+        (a.dwVolumeSerialNumber == b.dwVolumeSerialNumber &&
+         a.nFileIndexHigh == b.nFileIndexHigh && a.nFileIndexLow == b.nFileIndexLow);
+#else
+    struct stat a, b;
+    return fstat(fileno(source), &a) || fstat(fileno(other), &b) ||
+           (a.st_dev == b.st_dev && a.st_ino == b.st_ino);
+#endif
+}
+
+static int append_component(const char *part)
+{
+    size_t used = strlen(output), len = strlen(part);
+    if (!safe_name(part) || used + (used != 0) + len >= sizeof output)
+        return fail("invalid output path component");
+    if (used) output[used++] = '/';
+    memcpy(output + used, part, len + 1);
+    return 0;
+}
+
+static int enter_directory(char *part)
+{
+    lowercase(part);
+    if (append_component(part)) return -1;
+#ifdef _WIN32
+    if (!CreateDirectoryA(output, NULL) && GetLastError() != ERROR_ALREADY_EXISTS)
+        return fail("cannot create output directory");
+    DWORD attr = GetFileAttributesA(output);
+    if (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY) ||
+        (attr & FILE_ATTRIBUTE_REPARSE_POINT)) return fail("invalid output directory");
+#else
+    struct stat st;
+    if ((mkdir(output, 0777) && errno != EEXIST) || lstat(output, &st) || !S_ISDIR(st.st_mode))
+        return fail("invalid output directory");
+#endif
+    return 0;
+}
+
+static int open_member(const member *m)
+{
+    if (!*m->name || strpbrk(m->name, "/\\:") || strpbrk(m->ext, "/\\:"))
+        return fail("invalid output filename");
+    char leaf[sizeof m->leaf];
+    strcpy(leaf, m->leaf);
+    if (!*m->ext) leaf[strlen(leaf)-1] = 0;
+    if (tree && !flat) {
+        if (!safe_name(leaf)) return fail("invalid output filename");
+        output[0] = 0;
+        char part[2 * FIELD + 2];
+        snprintf(part, sizeof part, "%s%s%s", m->device,
+                 *m->device && *m->dir ? "." : "", m->dir);
+        if (*part && enter_directory(part)) return -1;
+        for (unsigned i = 0; i < 5; ++i) {
+            if (!*m->sub[i]) continue;
+            strcpy(part,m->sub[i]);
+            if (enter_directory(part)) return -1;
+        }
+        if (append_component(leaf)) return -1;
+    } else {
+        strcpy(output, flat ? leaf : m->canonical);
+        if (!flat && *m->device) output[strlen(m->device)] = '.';
+        if (!flat && !*m->ext) output[strlen(output)-1] = 0;
+        if (!safe_name(output)) return fail("invalid output filename");
+    }
+    FILE *existing = fopen(output, "rb");
+    if (existing) {
+        bool same = same_input(existing);
+        fclose(existing);
+        if (same) return fail("output aliases input");
+    } else if (errno != ENOENT) { perror(output); return -1; }
+#ifdef _WIN32
+    if (!GetTempFileNameA(".", "bkp", 0, staging)) return fail("cannot create output temporary file");
+    out = fopen(staging, "wb");
+#else
+    strcpy(staging, ".backup-XXXXXX");
+    int fd = mkstemp(staging);
+    if (fd < 0) { staging[0] = 0; return fail("cannot create output temporary file"); }
+    out = fdopen(fd, "wb");
+    if (!out) close(fd);
+#endif
+    if (!out) return fail("cannot open output temporary file");
+    return 0;
+}
+
+static int finish_member(void)
+{
+    int err = fclose(out);
+    out = NULL;
+    if (err) return fail("cannot close extracted file");
+#ifdef _WIN32
+    if (!MoveFileExA(staging, output, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+#else
+    if (rename(staging, output))
+#endif
+        return fail("cannot publish extracted file");
+    staging[0] = 0;
+    return 0;
+}
+
+static int write_data(const member *m, uint64_t *written)
+{
+    unsigned char buf[DATA * 8];
+    unsigned n = 0, width = binary ? 8 : eightbit ? 4 : 5;
+    for (unsigned i = 0; i < words[G_SIZE]; ++i) {
+        uint64_t w = data[words[G_LND] + i];
+        for (unsigned j = 0; j < width; ++j) {
+            if (binary) buf[n++] = (unsigned char)(w >> (8*j));
+            else if (eightbit) buf[n++] = (unsigned char)(w >> (28-8*j));
+            else buf[n++] = (unsigned char)((w >> (29-7*j)) & 127);
+        }
+    }
+    if (!binary && (left(words[G_FLAGS]) & GF_EOF)) {
+        /* Recorded byte lengths can include zero fill on historical text
+           tapes. Preserve the original ASCII final-word trimming. For -8,
+           an explicit eight-bit length distinguishes data NULs from padding. */
+        if (eightbit && m->bits == 8 && m->length >= *written && m->length - *written <= n)
+            n = (unsigned)(m->length - *written);
+        else
+            for (unsigned j = 1; j < width && n && !buf[n-1]; ++j) --n;
+    }
+    *written += n;
+    return fwrite(buf, 1, n, out) == n ? 0 : fail("output write failed");
+}
+
+static int process(bool extract, int count, char **args)
+{
+    unsigned number = 0;
+    uint64_t previous = UINT64_MAX, written = 0;
+    member m = {0};
+    bool only_numbers = extract && count > 0;
+    unsigned long last_requested = 0;
+    for (int i = 0; only_numbers && i < count; ++i) {
+        if (args[i][0] != '#') only_numbers = false;
+        else {
+            unsigned long n = strtoul(args[i] + 1, NULL, 10);
+            if (n > last_requested) last_requested = n;
+        }
+    }
+    int rc;
+    while ((rc = readblock()) > 0) {
+        if (words[G_SEQ] == previous) continue;
+        previous = words[G_SEQ];
+        if (words[G_TYPE] == T_BEGIN) {
+            if (out) return fail("incomplete extracted member");
+            if (info(&m)) return -1;
+        }
+        if (words[G_TYPE] != T_FILE) continue;
+        unsigned flags = left(words[G_FLAGS]);
+        if (flags & GF_SOF) {
+            if (out) return fail("incomplete extracted member");
+            memset(&m, 0, sizeof m);
+            if (info(&m)) return -1;
+            names(&m);
+            ++number;
+            if (!extract) {
+                printf("%3u  %s", number, m.canonical);
+                if (verbose) printf(" (%u) alloc:%u, mode:%o, len:%" PRIu64,
+                                    m.bits, m.allocation, m.mode, m.length);
+                putchar('\n');
+            } else {
+                for (int i = 0; i < count; ++i) {
+                    bool match = args[i][0] == '#' ? strtoul(args[i]+1,NULL,10) == number :
+                                 !strcmp(args[i],"*") || strstr(m.canonical,args[i]) != NULL;
+                    if (!match) continue;
+                    if (open_member(&m)) return -1;
+                    if (verbose) printf("Extracting %s\n", m.canonical);
+                    written = 0;
+                    break;
+                }
+            }
+        }
+        if (out) {
+            if (write_data(&m, &written)) return -1;
+            if (flags & GF_EOF) {
+                if (finish_member()) return -1;
+                if (only_numbers && number == last_requested) return 0;
+            }
+        }
+    }
+    if (rc < 0) return rc;
+    return out ? fail("incomplete extracted member") : 0;
+}
+
+int main(int argc, char **argv)
+{
+    char action = 0;
+    bool density = false, named = false;
+    if (argc < 2) { fail("usage: backup -t[vcmf] [tape] | -x[b8idcmvf] [tape] selector ..."); return 1; }
+    for (const char *p = argv[1]; *p; ++p) {
+        switch (*p) {
+        case '-': break;
+        case 't': case 'x':
+            if (action && action != *p) { fail("select one action"); return 1; }
+            action = *p; break;
+        case 'c': framed = detected = true; break;
+        case 'm': density = true; break;
+        case 'b': binary = true; break;
+        case '8': eightbit = true; break;
+        case 'v': ++verbose; break;
+        case 'f': named = true; break;
+        case 'i': flat = true; break;
+        case 'd': tree = true; break;
+        default: fail("unknown option"); return 1;
+        }
+    }
+    const char *path = named ? (argc > 2 ? argv[2] : NULL) : getenv("TAPE");
+    int start = named ? 3 : 2;
+    if (!path || !*path || !action || (action == 'x' && argc <= start)) {
+        fail("missing action, input tape or extraction selector"); return 1;
+    }
+    for (int i = start; i < argc; ++i)
+        if (argv[i][0] == '#' && (!argv[i][1] || argv[i][1+strspn(argv[i]+1,"0123456789")])) {
+            fail("invalid numeric selector"); return 1;
+        }
+    source = !strcmp(path, "-") ? stdin : fopen(path, "rb");
+    if (!source) { perror(path); return 1; }
+#ifdef _WIN32
+    if (source == stdin && _setmode(_fileno(stdin), _O_BINARY) == -1) { perror("stdin"); return 1; }
+#endif
+    unsigned char prefix[4];
+    int rc = density && fread(prefix, 1, 4, source) != 4 ? fail("short density prefix") :
+             process(action == 'x', argc-start, argv+start);
+    if (out) fclose(out);
+    if (*staging && remove(staging)) { perror(staging); rc = -1; }
+    if (source != stdin && fclose(source)) rc = -1;
+    if (fflush(stdout)) rc = -1;
+    return rc ? 1 : 0;
+}
