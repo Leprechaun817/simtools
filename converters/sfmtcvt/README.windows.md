@@ -1,0 +1,17 @@
+# sfmtcvt on Windows
+
+`sfmtcvt [-1|-2|-4] file [file ...]` converts Motorola S1 or S2 PROM dumps to raw bytes. Each group has one, two, or four input files, all with the same highest occupied address. The default is one. The last input in each group supplies the output directory and stem. For example, `sfmtcvt -2 high.s19 low.s19` produces `low.bin`, emitting one byte from low and then one from high at each address. Four inputs are emitted in order 4, 3, 2, 1. Paths containing spaces should be quoted.
+
+Each input addresses an individual 32 KiB chip from 0x0000 through 0x7FFF. The output starts at chip offset zero and stops after the highest data byte. Gaps contain zero. When records overlap, the later record supplies the byte. An empty S1 or S2 record contributes no bytes. A file consisting only of headers, comments or termination records fails. For a CPU-mapped PROM, supply chip-relative addresses.
+
+S1 and S2 records use their declared byte counts and checksums. Hex digits may be uppercase or lowercase. CR, LF, CRLF, NUL and a final record ending at EOF are accepted. Nonempty lines starting with uppercase S are treated as records. S0, S5, S6, S7, S8 and S9 control records are checked for structure and checksum. Their count and entry-point values do not affect the raw image. S3 data and unknown record types produce an error. [Motorola M68HC16Z1EVB/D, Appendix A](https://www.nxp.com/docs/en/user-guide/M68HC16Z1EVB.pdf#page=109)
+
+Success returns 0. Bad arguments, invalid data, unequal lane sizes or file errors return 1. Existing output may be replaced only by a successful group. The converter checks for aliases of every named input, including Windows hard links. It stages each output alongside the destination. A later format error leaves previously completed groups available.
+
+## Build and verify
+
+From this folder in PowerShell 7 use the `winlibs-x64` CMake configure, build and CTest presets. Use the WinLibs GCC and Ninja paths from the preset. The build places `sfmtcvt.exe` beside its source. Install with `cmake --install ../../bld/winlibs-x64/sfmtcvt`. The common staged-output helper is in `../cosy/cosy_output.h`. [Windows build workflow](../../WINDOWS-BUILD-WORKFLOW.md)
+
+The tests compare a 52-byte module with GNU objcopy and the binary fields in Motorola's manual. The fourth data record uses count 07, as specified in the prose on page A-4 and confirmed by its checksum 92. The A-3 listing misprints the count as 13. An independent round trip uses the 1,024-byte SWTBUG 1.0 ROM. The SWTP 6800 MP-A simulator attaches the converted PROM and reads all 1,024 bytes at E000–E3FF, as well as the reset vector. It executes one instruction at that entry point. [Motorola M68332BCC/D, Appendix A](https://www.nxp.com/docs/en/user-guide/M68332BCC.pdf#page=67) · [Open SIMH SWTBUG ROM](https://github.com/open-simh/simh/blob/87eb7d5e96f9ce0ee6ac183e20160e5c486b0712/swtp6800/swtp6800/swtbugv10.bin) · [GNU objcopy](https://sourceware.org/binutils/docs/binutils/objcopy.html)
+
+The Windows checks use the archived ROM in the CSPrintf `artifacts/SimtoolsArchiveReview/references/sfmtcvt` folder, WinLibs `objcopy.exe`, and the `swtp6800mp-a` target of the local network-disabled Open SIMH build. The original source built from this checkout wrote 32 bytes for a 20-byte, two-record PROM. The corrected converter emits exactly 20. The three-copy record is `bld/winlibs-x64/sfmtcvt/qualification.json`.
