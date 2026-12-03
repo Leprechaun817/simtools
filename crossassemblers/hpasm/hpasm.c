@@ -5,6 +5,8 @@
 #include <stdio.h>
 #include <string.h>
 #include <ctype.h>
+#include <math.h>
+#include "../../converters/cosy/cosy_output.h"
 /****************************************************/
 #define MXSYM 1500
 #define MXLABEL 5
@@ -32,58 +34,28 @@ int      rep_count=0;    /* >0 if REP statement in process */
 /*
 **  Variables for listing output routines
 */
-char     listfilename[256];
-FILE    *listfile;
-/****************************************************/
-start_listing (nam)
-/*
-**  Initialize listing output file
-*/
-char *nam;
-{
-    char *ppos;
+FILE *listfile;
+FILE *outfile;
 
-    strncpy (listfilename, nam, 250);
-    if (ppos = strrchr (listfilename, '.')) strcpy (ppos, ".lst");
-        else strcat (listfilename, ".lst");
-    listfile = fopen (listfilename, "w");
+/* Change the extension of the source leaf, including for dotted directories. */
+static char *output_name(const char *source, const char *extension)
+{
+    const char *dot = strrchr(leaf_name(source), '.');
+    size_t len = dot ? (size_t)(dot - source) : strlen(source);
+    char *name = malloc(len + strlen(extension) + 1);
+    if (name) {
+        memcpy(name, source, len);
+        strcpy(name + len, extension);
+    }
+    return name;
 }
-/****************************************************/
-finish_listing () {
-/*
-**  Finish off listing output file
-*/
-    fclose (listfile);
-    printf ("Listing is in %s\n", listfilename);
-}
-/****************************************************/
-/*
-**  Variables for binary output routines
-*/
-char     outfilename[256];
-FILE    *outfile;
 long     outaddr;
 long     outcount;
 long     outbufsize=27;
 long     outbuf[27];
 /****************************************************/
-start_output (nam)
-/*
-**  Initialize binary output file
-*/
-char *nam;
+static void send_output(void)
 {
-    char *ppos;
-
-    strncpy (outfilename, nam, 250);
-    if (ppos = strrchr (outfilename, '.')) strcpy (ppos, ".bin");
-        else strcat (outfilename, ".bin");
-    outfile = fopen (outfilename, "wb");
-    outaddr = 0;
-    outcount = 0;
-}
-/****************************************************/
-send_output () {
 /*
 **  Write block to binary output file
 */
@@ -104,12 +76,10 @@ send_output () {
     outcount = 0;
 }
 /****************************************************/
-output_word (addr,word) 
 /*
 **  Write word to binary output file
 */
-long addr;
-long word;
+static void output_word(long addr, long word)
 {
     if (outcount && (outaddr + outcount) != addr) {
         send_output();
@@ -121,7 +91,8 @@ long word;
     }
 }
 /****************************************************/
-finish_output () {
+static void write_trailer(void)
+{
 /*
 **  Finish current output block, write trailing leader,
 **  and close output file
@@ -129,12 +100,9 @@ finish_output () {
     int ii;
     if (outcount) send_output();
     for (ii=0; ii<20; ii++) fputc (0, outfile);
-    fclose (outfile);
-    printf ("Output is in %s\n", outfilename);
 }
 /****************************************************/
-emit (code)
-long code;
+static void emit(long code)
 {
     fprintf (listfile, "  %05lo %06lo  ", addr, code);
     if (!print_flag) {
@@ -147,8 +115,7 @@ long code;
     addr++;
 }
 /****************************************************/
-err (text)
-char *text;
+static void err(char *text)
 {
     if (!print_flag) {
         fprintf (listfile, "  %12s  %s\n", " ", line);
@@ -158,11 +125,10 @@ char *text;
     err_count++;
 }
 /****************************************************/
-int is_valid_label_char (ch)
-char ch;
+static int is_valid_label_char(char ch)
 {
-    if (isalpha(ch)) return (1);
-    if (isdigit(ch)) return (1);
+    if (isalpha((unsigned char)ch)) return (1);
+    if (isdigit((unsigned char)ch)) return (1);
     if (ch=='.') return (1);
 #if ALLOW_SPECIALS_IN_LABEL
     if (ch=='&') return (1);
@@ -179,12 +145,10 @@ char ch;
     return (0);
 }
 /****************************************************/
-void insert_label (label, value)
-char *label;
-long  value;
 /*
 **  Insert label into symbol table
 */
+static void insert_label(char *label, long value)
 {
     long i;
     if (strlen(label)>MXLABEL) {
@@ -206,9 +170,7 @@ long  value;
     nbsyms++;
 }
 /****************************************************/
-void find_label (label, value)
-char *label;
-long *value;
+static void find_label(char *label, long *value)
 {
     long i;
     for (i=0; i<nbsyms; i++) {
@@ -221,7 +183,7 @@ long *value;
     *value=0;
 }
 /****************************************************/
-show_labels () 
+static void show_labels(void)
 {
     long i;
     for (i=0; i<nbsyms; i++) {
@@ -229,9 +191,6 @@ show_labels ()
     }
 }
 /****************************************************/
-int double_to_hp (num, a, b) 
-    double num;
-    long *a,*b;
 /*
 **  Convert floating point number to HP 21xx format
 **  Accepts:
@@ -240,6 +199,7 @@ int double_to_hp (num, a, b)
 **    a,b       Number in HP format
 **    ret       0=Success, -2=Underflow, -3=Overflow
 */
+static int double_to_hp(double num, long *a, long *b)
 {
     int neg=0;
     long frac;
@@ -247,6 +207,7 @@ int double_to_hp (num, a, b)
 
     *a = 0;  *b = 0;
 
+    if (!isfinite(num)) return -3;
     if (num == 0.0) return (0);
 
     if (num < 0.0) { num = -num; neg = 1; }
@@ -271,7 +232,7 @@ int double_to_hp (num, a, b)
     }
 
     frac = num * 65536.0 * 128.0  * 256.0;
-    exp = exp << 1;
+    exp *= 2;
     if (exp < 0) exp++;
     *a = (frac >> 16) & 0xFFFF;
     *b = (frac & 0xFF00) | (exp & 0x00FF);
@@ -279,11 +240,10 @@ int double_to_hp (num, a, b)
     return (0);
 }
 /****************************************************/
-parse_digits (base, out) 
-int base;
-long *out;
+static void parse_digits(int base, long *out)
 {
-    long dig, val;
+    long dig;
+    unsigned long val;
     val = 0;
     dig = line[lp] - '0';
     while (dig>=0 && dig<base) {
@@ -293,23 +253,21 @@ long *out;
     *out = val;
 }
 /****************************************************/
-parse_const (out)
-long *out;
+static void parse_const(long *out)
 {
     long save, val;
     save = lp;
     parse_digits (10, &val);
-    if (toupper(line[lp])=='B') {
+    if (toupper((unsigned char)line[lp])=='B') {
         lp = save;
         parse_digits (8,&val);
-        if (toupper(line[lp])=='B') lp++;
+        if (toupper((unsigned char)line[lp])=='B') lp++;
         else err ("Illegal octal digit");
     }
     *out = val;
 }
 /****************************************************/
-parse_sym (out)
-long *out;
+static void parse_sym(long *out)
 {
     char  sym[MXLABEL+1];
     int   count,done;
@@ -335,12 +293,11 @@ long *out;
     }
 }
 /****************************************************/
-parse_term (out)
-long *out;
+static void parse_term(long *out)
 {
     char ch;
     ch = line[lp];
-    if (isdigit(ch)) parse_const (out);
+    if (isdigit((unsigned char)ch)) parse_const (out);
     else if (is_valid_label_char(ch)) parse_sym (out);
     else if (ch=='*') { lp++; *out = addr; }
     else {
@@ -349,8 +306,7 @@ long *out;
     }
 }
 /****************************************************/
-parse_neg (out)
-long *out;
+static void parse_neg(long *out)
 {
     long temp;
     if (line[lp]=='-') {
@@ -365,8 +321,7 @@ long *out;
     }
 }
 /****************************************************/
-parse_sum (out)
-long *out;
+static void parse_sum(long *out)
 {
     long v1,v2,op;
     parse_neg (&v1);
@@ -379,20 +334,18 @@ long *out;
     *out = v1 & 0xFFFF;
 }  
 /****************************************************/
-parse_arg (out)
-long *out;
+static void parse_arg(long *out)
 {
-    while (isspace (line[lp])) lp++;
+    while (isspace((unsigned char)line[lp])) lp++;
 /*    while (line[lp]==' ') lp++; */
     parse_sum (out);
 }
 /****************************************************/
-parse_oct (out)
-long *out;
+static void parse_oct(long *out)
 {
     long sign,val;
 
-    while (isspace (line[lp])) lp++;
+    while (isspace((unsigned char)line[lp])) lp++;
 /*    while (line[lp]==' ') lp++; */
     sign = line[lp];
     if (sign=='+' || sign=='-') lp++;
@@ -401,14 +354,12 @@ long *out;
     *out =val;
 }
 /****************************************************/
-parse_dec (out, nbwords)
-long *out, *nbwords;
+static void parse_dec(long *out, long *nbwords)
 {
     long save,sign,val,a,b;
-    extern double atof();
     double num;
 
-    while (isspace (line[lp])) lp++;
+    while (isspace((unsigned char)line[lp])) lp++;
 /*    while (line[lp]==' ') lp++; */
     save = lp;
     sign = line[lp];
@@ -418,19 +369,18 @@ long *out, *nbwords;
     out[0] = val;
     *nbwords = 1;
 
-    if (line[lp]=='.' || toupper(line[lp])=='E') {
-        num = atof( &(line[save]) );
-        while (isdigit(line[lp]) || line[lp]=='.' || toupper(line[lp])=='E') lp++;
-        double_to_hp (num, &a, &b);
+    if (line[lp]=='.' || toupper((unsigned char)line[lp])=='E') {
+        char *end;
+        num = strtod(&line[save], &end);
+        lp = (long)(end - line);
+        if (double_to_hp(num, &a, &b) != 0) err("Floating point constant out of range");
         out[0] = a;
         out[1] = b;
         *nbwords = 2;
     }
 }
 /****************************************************/
-mem_group (opcode, code) 
-int opcode;
-long *code;
+static void mem_group(int opcode, long *code)
 {
     long arg, out;
     parse_arg (&arg);
@@ -442,16 +392,14 @@ long *code;
         err ("Operand page error");
         out = opcode;
     }
-    if (line[lp]==',' && toupper(line[lp+1])=='I') {
+    if (line[lp]==',' && toupper((unsigned char)line[lp+1])=='I') {
         out = out + 0100000L;
         lp += 2;
     }
     code[0] = out;
 }
 /****************************************************/
-io_group (opcode, code)
-int opcode;
-long *code;
+static void io_group(int opcode, long *code)
 {
     long arg, out;
     parse_arg (&arg);
@@ -460,27 +408,24 @@ long *code;
         arg = 0;
     }
     out = opcode + arg;
-    if (line[lp]==',' && toupper(line[lp+1])=='C') {
+    if (line[lp]==',' && toupper((unsigned char)line[lp+1])=='C') {
         out += 001000;
         lp += 2;
     }
     code[0] = out;
 }
 /****************************************************/
-overflow_group (opcode, code)
-int opcode;
-long *code;
+static void overflow_group(int opcode, long *code)
 {
     code[0] = opcode;
-    if (isspace (line[lp]) && toupper(line[lp+1])=='C') {
+    if (isspace((unsigned char)line[lp]) && toupper((unsigned char)line[lp+1])=='C') {
 /*    if (line[lp]==' ' && line[lp+1]=='C') { */
         code[0] += 001000;
         lp += 2;
     }
 }
 /****************************************************/
-parse_label (label)
-char *label;
+static void parse_label(char *label)
 {
     int i=0;
     while (is_valid_label_char(line[lp])) {
@@ -490,16 +435,15 @@ char *label;
     label[i]=0;
 }
 /****************************************************/
-int try (instr) 
-char *instr;
+static int try(char *instr)
 {
     int ii,out;
     for (ii=0; instr[ii]; ii++) {
-        if (toupper(line[lp+ii]) != instr[ii]) {
+        if (toupper((unsigned char)line[lp+ii]) != instr[ii]) {
             return (0);
         }
     }
-    if (isalpha(line[lp+ii])) out=0;
+    if (isalpha((unsigned char)line[lp+ii])) out=0;
     else {
         lp += ii;
         if (line[lp]==',') lp++;
@@ -508,13 +452,13 @@ char *instr;
     return (out);
 }
 /****************************************************/
-int end_of_line()
+static int end_of_line(void)
 {
     int ll,out;
     ll=lp;
     out=0;
-    if (isspace (line[ll])) return 1;
-    while (isspace (line[ll])) ll++;
+    if (isspace((unsigned char)line[ll])) return 1;
+    while (isspace((unsigned char)line[ll])) ll++;
 /*    if (line[ll]=' ') return(1);
     while (line[ll]==' ') ll++; */
     if (line[ll]==';' || line[ll]=='\n' || line[ll]==0) {
@@ -523,8 +467,7 @@ int end_of_line()
     return (out);
 }
 /****************************************************/
-int try_mem_group (code)
-long *code;
+static int try_mem_group(long *code)
 {
     int ok=1;
     if (try("NOP")) code[0]=0;
@@ -546,8 +489,7 @@ long *code;
     return (ok);
 }
 /****************************************************/
-int try_srg_a (code)
-long *code;
+static int try_srg_a(long *code)
 {
     int ok=0;
     long out=0;
@@ -580,8 +522,7 @@ long *code;
     return (ok);
 }
 /****************************************************/
-int try_srg_b (code)
-long *code;
+static int try_srg_b(long *code)
 {
     int ok=0;
     long out=0;
@@ -614,8 +555,7 @@ long *code;
     return (ok);
 }
 /****************************************************/
-int try_asg_a (code)
-long *code;
+static int try_asg_a(long *code)
 {
     int ok=0;
     long out=0;
@@ -642,8 +582,7 @@ long *code;
     return (ok);
 }
 /****************************************************/
-int try_asg_b (code)
-long *code;
+static int try_asg_b(long *code)
 {
     int ok=0;
     long out=0;
@@ -670,8 +609,7 @@ long *code;
     return (ok);
 }
 /****************************************************/
-int try_io_group (code)
-long *code;
+static int try_io_group(long *code)
 {
     int ok=1;
     if (try("NOP")) code[0]=0;
@@ -693,8 +631,7 @@ long *code;
 }
 
 /****************************************************/
-int try_overflow (code)
-long *code;
+static int try_overflow(long *code)
 {
     int ok=1;
     if      (try("STO")) code[0] = 0102101;
@@ -705,8 +642,7 @@ long *code;
     return (ok);
 }
 /****************************************************/
-asm_pass (f)
-FILE *f;
+static void asm_pass(FILE *f)
 {
     int  done,count;
     char label[MXLABEL+1];
@@ -718,7 +654,17 @@ FILE *f;
         } else {
             line_count++;
             lp=strlen(line);
-            if (lp>0 && line[lp-1]=='\n') line[lp-1]=0;
+            if (lp > 0 && line[lp-1] == '\n') line[--lp] = 0;
+            else if (lp == (long)sizeof(line)-1) {
+                int ch = fgetc(f);
+                if (ch != EOF && ch != '\n') {
+                    while ((ch = fgetc(f)) != EOF && ch != '\n') {}
+                    print_flag = 0;
+                    if (pass == 2) err("Source line exceeds 79 columns");
+                    continue;
+                }
+            }
+            if (line[strspn(line, " \t")] == '\0') continue;
             print_flag = 0;
             count = rep_count;
             if (!count) count=1;
@@ -733,7 +679,7 @@ FILE *f;
                 count--;
                 lp=0;
                 parse_label (label);
-                while (isspace (line[lp])) lp++;
+                while (isspace((unsigned char)line[lp])) lp++;
 /*                while (line[lp]==' ') lp++; */
                 if (try("IFN")) {
                     if (!ifn_flag) xif_flag=1;
@@ -760,7 +706,7 @@ FILE *f;
                         print_flag = 1;
                         if (!strlen(label)) err ("Label required");
                     }
-                } else if (!isalpha(line[lp])) {
+                } else if (!isalpha((unsigned char)line[lp])) {
                     if (pass==2) err ("No instruction on line");
                 } else {
 
@@ -793,7 +739,7 @@ FILE *f;
                         if (pass==1) addr++;
                         else {
                             parse_arg (code);
-                            if (line[lp]==',' && toupper(line[lp+1])=='I') {
+                            if (line[lp]==',' && toupper((unsigned char)line[lp+1])=='I') {
                                 code[0] |= 0x8000;
                                 lp += 2;
                             }
@@ -858,73 +804,59 @@ FILE *f;
     }
 }       
 /****************************************************/
-main (argc,argv)
-int argc;
-char *argv[];
+int main(int argc, char *argv[])
 {
-    FILE *f1;
-    int ii,jj;
-
-    jj=1;
-    for (ii=1 ; ii < argc ; ii++) {
-        if (!strcmp(argv[ii],"-n")) ifn_flag=1;
-        else if (!strcmp(argv[ii],"-z")) ifz_flag=1;
-        else argv[jj++] = argv[ii];
+    int n = 1, status = 0;
+    struct output binary = {0}, listing = {0};
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "-n")) ifn_flag = 1;
+        else if (!strcmp(argv[i], "-z")) ifz_flag = 1;
+        else argv[n++] = argv[i];
     }
-    argc = jj;
-
-    if (argc < 2) {
-        printf ("Usage: hpasm options filename...\n");
-        return (-1);
+    if (n < 2) {
+        fprintf(stderr, "Usage: hpasm [-n] [-z] source...\n");
+        return 1;
     }
-
-    start_output (argv[1]);
-    start_listing (argv[1]);
-
-    printf ("<< PASS 1 >>\n");
-    nbsyms=0;
-    err_count=0;
-    pass=1;
-
-    for (ii=1 ; ii < argc; ii++) {
-        f1 = fopen (argv[ii], "r");
-        if (!f1) {
-            printf ("File '%s' not found!\n\n", argv[ii]);
-        } else {
-            line_count=0;
-            printf ("%s ", argv[ii]);
-            fflush (stdout);
-            asm_pass (f1);
-            fclose (f1);
-            printf ("%d lines\n", line_count);
+    char *bin = output_name(argv[1], ".bin"), *lst = output_name(argv[1], ".lst");
+    if (!bin || !lst) { status = 1; goto done; }
+    for (int i = 1; i < n; i++) {
+        FILE *f = fopen(argv[i], "r");
+        if (!f) { perror(argv[i]); status = 1; goto done; }
+        int usable = regular_input(f) && separate_output(f, bin) && separate_output(f, lst);
+        fclose(f);
+        if (!usable) { status = 1; goto done; }
+    }
+    if (start_output(&binary, bin) || start_output(&listing, lst)) { status = 1; goto done; }
+    outfile = binary.stream;
+    listfile = listing.stream;
+#ifdef _WIN32
+    if (_setmode(_fileno(listfile), _O_TEXT) == -1) { status = 1; goto done; }
+#endif
+    for (pass = 1; pass <= 2; pass++) {
+        addr = 0;
+        rep_count = xif_flag = 0;
+        printf("<< PASS %ld >>\n", pass);
+        for (int i = 1; i < n; i++) {
+            FILE *f = fopen(argv[i], "r");
+            if (!f) { perror(argv[i]); status = 1; goto done; }
+            line_count = 0;
+            asm_pass(f);
+            int bad = ferror(f);
+            if (fclose(f) || bad) { perror(argv[i]); status = 1; goto done; }
+            printf("%s %ld lines\n", argv[i], line_count);
         }
+        if (pass == 1) show_labels();
     }
-
-    show_labels();
-
-    printf ("<< PASS 2 >>\n");
-    pass=2;
-
-    for (ii=1 ; ii < argc; ii++) {
-        f1 = fopen (argv[ii], "r");
-        if (!f1) {
-            printf ("File '%s' not found!\n\n", argv[ii]);
-        } else {
-            line_count=0;
-            printf ("%s ", argv[ii]);
-            fflush (stdout);
-            asm_pass (f1);
-            printf ("%d lines\n", line_count);
-            fclose (f1);
-        }
-    }
-
-    fprintf (listfile, "%ld ERRORS\n", err_count);
-    printf ("%ld ERRORS\n", err_count);
-
-    finish_output();
-    finish_listing();
-
-    return (0);
+    fprintf(listfile, "%ld ERRORS\n", err_count);
+    printf("%ld ERRORS\n", err_count);
+    write_trailer();
+done:
+    status = finish_output(&listing, lst, status);
+    if (!status) printf("Listing is in %s\n", lst);
+    if (err_count) status = 1;
+    status = finish_output(&binary, bin, status);
+    if (!status) printf("Output is in %s\n", bin);
+    free(lst);
+    free(bin);
+    return status != 0;
 }
-/****************************************************/
