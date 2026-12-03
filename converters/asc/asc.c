@@ -24,85 +24,61 @@
    in this Software without prior written authorization from Robert M Supnik.
 */
 
-#include <stddef.h>
+#include "../support/tape_convert.h"
 #include <stdlib.h>
-#include <stdio.h>
-#include <string.h>
-#define LAST_ANY	0
-#define LAST_CR		1
-#define LAST_LF		2
-#define MD_WIN		0
-#define MD_UNIX		1
-#define MD_MAC		2
 
-void puteol (int mode, FILE *of)
+enum line_ending { WINDOWS, UNIX_LF, MAC_CR };
+
+static void write_ending(FILE *output, size_t mode)
 {
-if (mode != MD_UNIX) putc ('\r', of);
-if (mode != MD_MAC) putc ('\n', of);
-return;
+    if (mode != UNIX_LF)
+        fputc('\r', output);
+    if (mode != MAC_CR)
+        fputc('\n', output);
 }
 
-int main (int argc, char *argv[])
+static int convert(const char *name, FILE *input, FILE *output, size_t mode)
 {
-int i, k, mc, lastc;
-int mode;
-char *s, *ppos, oname[256];
-FILE *ifile, *ofile;
+    int pending_cr = 0;
+    int c;
 
-if ((argc < 2) || (argv[0] == NULL)) {
-	printf ("Usage is: asc -muw file [file...]\n");
-	exit (0);  }
+    printf("Processing file %s\n", name);
+    while ((c = fgetc(input)) != EOF) {
+        c &= 0x7f;
+        if (c == 0 || c == 0x7f)
+            continue;
+        if (pending_cr && c != '\n')
+            write_ending(output, mode);
+        if (c == '\n')
+            write_ending(output, mode);
+        else if (c != '\r')
+            fputc(c, output);
+        pending_cr = c == '\r';
+    }
+    if (pending_cr)
+        write_ending(output, mode);
+    return !ferror(input) && !ferror(output);
+}
 
-s = argv[1];
-if ((s != NULL) && (*s++ == '-')) {
-	++argv; --argc;
-	switch (*s) {
- 	case 'm': case 'M':
-	    mode = MD_MAC;  break;
-	case 'u': case 'U':
-	    mode = MD_UNIX; break;
-        case 'w': case 'W':
-	    mode = MD_WIN; break;
-	default:
-	    fprintf (stderr, "Bad option %c\n", *s);
-	return 0;  }
-	}
-else mode = MD_WIN;
+int main(int argc, char **argv)
+{
+    enum line_ending mode = WINDOWS;
+    int first = 1;
 
-for (i = 1; i < argc; i++) {
-	strcpy (oname, argv[i]);
-        if ((ppos = strrchr (oname, '.'))) strcpy (ppos, ".new");
-            else strcat (oname, ".new");
-	ifile = fopen (argv[i], "rb");
-	if (ifile == NULL) {
-	    printf ("Error opening file: %s\n", argv[i]);
-	    exit (0);  }
-	ofile = fopen (oname, "wb");
-	if (ofile == NULL) {
-	    printf ("Error opening file: %s\n", oname);
-	    exit (0);  }
-
-	printf ("Processing file %s\n", argv[i]);
-	for (lastc = LAST_ANY;;) {
-	    k = getc (ifile);
-	    if (k == EOF) break;
-	    mc = k & 0177;
-	    if (mc && (mc != 0177)) {
-		if (mc == 015) {
-		    if (lastc == LAST_CR) puteol (mode, ofile);
-		    lastc = LAST_CR;  }
-		else if (mc == 012) {
-		    puteol (mode, ofile);
-		    lastc = LAST_LF;  }
-		else {
-		    if (lastc == LAST_CR) puteol (mode, ofile);
-		    putc (mc, ofile);
-		    lastc = LAST_ANY;  }
-		}
-	    }
-	if (lastc == LAST_CR) puteol (mode, ofile);
-	fclose (ifile);
-	fclose (ofile);
-	}
-return 0;
+    if (argc > 1 && argv[1][0] == '-') {
+        switch (argv[1][1]) {
+        case 'm': case 'M': mode = MAC_CR; break;
+        case 'u': case 'U': mode = UNIX_LF; break;
+        case 'w': case 'W': mode = WINDOWS; break;
+        default:
+            fprintf(stderr, "Bad option: %s\n", argv[1]);
+            return EXIT_FAILURE;
+        }
+        first++;
+    }
+    if (first == argc) {
+        fprintf(stderr, "Usage: asc [-m|-u|-w] file [file ...]\n");
+        return EXIT_FAILURE;
+    }
+    return convert_tape_files(argc - first, argv + first, ".new", 0, mode, convert);
 }

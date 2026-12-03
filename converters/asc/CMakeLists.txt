@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.23)
+project(asc LANGUAGES C)
+include(../support/Converter.cmake)
+target_sources(asc PRIVATE ../support/tape_convert.c)
+install(FILES asc.txt DESTINATION share/doc/asc)
