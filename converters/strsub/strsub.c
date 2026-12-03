@@ -1,4 +1,4 @@
-/* This program removes a string
+/* This program substitutes the first matching string on each line
 
    Copyright (c) 1993-2001, Robert M. Supnik
 
@@ -24,51 +24,26 @@
    in this Software without prior written authorization from Robert M Supnik.
 */
 
-#include <stddef.h>
-#include <stdlib.h>
-#include <stdio.h>
-#include <string.h>
+#include "../support/tape_convert.h"
+#include "../support/text_replace.h"
 
-int main (int argc, char *argv[])
+/* All files in this invocation use the same pair of command-line strings. */
+static struct replacement rule;
+
+static int convert(const char *name, FILE *input, FILE *output, size_t unused)
 {
-int i, rmvlen;
-char *ppos, *fpos, *tpos, *rmv, *ins, oname[256], line[256];
-FILE *ifile, *ofile;
+    (void)unused;
+    return filter_text_lines(name, input, output, &rule, replace_first);
+}
 
-if ((argc < 4) || (argv[0] == NULL)) {
-	printf ("Usage is: strsub s1 s2 file [file...]\n");
-	exit (0);  }
-
-rmv = argv[1];
-rmvlen = strlen (rmv);
-ins = argv[2];
-for (i = 3; i < argc; i++) {
-	strcpy (oname, argv[i]);
-        if (ppos = strrchr (oname, '.')) strcpy (ppos, ".new");
-            else strcat (oname, ".new");
-	ifile = fopen (argv[i], "r");
-	if (ifile == NULL) {
-	    printf ("Error opening file: %s\n", argv[i]);
-	    exit (0);  }
-	ofile = fopen (oname, "w");
-	if (ofile == NULL) {
-	    printf ("Error opening file: %s\n", oname);
-	    exit (0);  }
-
-	printf ("Processing file %s\n", argv[i]);
-	while (fgets (line, 255, ifile) != NULL) {
-	    tpos = strstr (line, rmv);
-	    if (tpos) {
-                *tpos = 0;
-                fputs (line, ofile);
-		fputs (ins, ofile);
-		fpos = tpos + rmvlen;
-		fputs (fpos, ofile);
-		}
-	    else fputs (line, ofile);
-	    }
-	fclose (ifile);
-	fclose (ofile);
-	}
-return 0;
+int main(int argc, char **argv)
+{
+    if (argc < 4) {
+        fprintf(stderr, "Usage: strsub search replacement file [file ...]\n");
+        return EXIT_FAILURE;
+    }
+    rule.search = argv[1];
+    rule.length = strlen(argv[1]);
+    rule.insert = argv[2];
+    return convert_tape_files(argc - 3, argv + 3, ".new", 0, 0, convert);
 }
