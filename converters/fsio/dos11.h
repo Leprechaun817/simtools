@@ -267,7 +267,21 @@ struct dos11OpenFile {
   uint16_t              current;        /* Current block */
   uint16_t              nab;            /* Next available byte */
   uint16_t              eob;            /* End of buffer */
+  uint16_t              *chain;         /* Validated allocation block vector */
+  size_t                streamBytes, position;
+  size_t                stagedBytes, stagedCapacity, allocationHint;
+  unsigned char         *staged;
+  struct dos11FileSpec   spec;
+  int                   failed, raw, preserve, contiguous;
+  uint16_t              copyLastIndex;  /* Logical endpoint within allocation */
+  int                   copyEmpty;
 };
+
+enum dos11Profile {
+  DOS11_LEGACY, DOS11_V004A, DOS11_V09, DOS11_V10,
+  DOS11_XXDP_RK05, DOS11_XXDP_RL02
+};
+struct dos11Volume;
 
 /*
  * DOS-11 specific data area. Some fields are sized for the worst case -
@@ -287,6 +301,12 @@ struct DOS11data {
    */
   uint8_t               group;          /* Default group # */
   uint8_t               user;           /* Default user # */
+  enum dos11Profile     profile;
+  struct dos11Volume    *volume;
 };
+
+/* Copy hooks preserve same-profile allocation/metadata without adding padding. */
+int dos11PrepareCopy(void *source, void *destination);
+void dos11AbortWrite(void *file);
 
 #endif

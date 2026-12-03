@@ -130,3 +130,54 @@ transfer, exhaustive malformed-image handling, or BSD FFS/UFS implementations.
 Readline history is disabled. Windows local paths and filename matching have the
 limitations documented in the build guide. Command-level errors generally leave
 process exit status zero, so automation must inspect stderr and verify outputs.
+
+## 2026-11-17 named DOS/XXDP successor qualification
+
+The [named profile contract](dos11-profiles.md) supersedes the DOS/XXDP and
+contiguous-file exclusions above only for its five exact targets and layouts.
+The executable SHA-256 is
+`CFD81DA1049001F0DD7DE4C849FDB00ECA76B9626B37BF84E61DBAE6E993E0B1`.
+Build, installed, and utility-directory copies match; PE imports are only
+KERNEL32.dll and msvcrt.dll. Configuration/build completed without warnings.
+
+The original 26 regression cases pass. Six new CTest groups cover a Windows
+guard-page reader harness and 245 boundary/malformed/operation/geometry/edge
+cases. The full 32-test run passed 31; its one diagnostic-wording mismatch was
+corrected, and the affected error and edge groups both passed on rerun. The
+historical failed result remains retained. Each deployed copy additionally
+passed command, legacy DOS, and all 28 edge cases with an isolated PATH.
+
+All 790 derived native-capture fixtures passed: V004A 47, V09-19 80, V10-01A 6,
+RK05 XXDP 250, RL02 XXDP 407. These compare actual captured payload and counted
+native streams, including empty/excess allocation, extension/update, zero EBP,
+trailing-zero ambiguity and native losses. Captured blocks reconstruct the
+native NUL.TXT case because that name resolves to a Windows device. This is
+not a claim to have restored or rehashed a deleted original disk.
+
+The final deployed binary also passed 304 native file checks across warm/cold
+sessions on all five targets, plus repeated DOS EOF, XXDP absolute LOAD, and
+RL02 native disk-copy comparisons. V004A, V09 and both XXDP targets use fresh
+native initialization. V10 uses a fresh disposable copy of its supplied native
+kit; no matching SYSLOD is supplied and fresh V10 formatting is not claimed.
+The separate V10 zero-EBP decision is supported by 252 native counted reads.
+
+Evidence root:
+`D:\GitHub\CS_Printf_Library\artifacts\SimtoolsArchiveReview\putr-fsio-implementation-20261117`.
+See `fsio-stage.json`, `fsio-final.log`, `fsio-affected-final.log`,
+`fsio-deployed-checks`, `native-corpus-fsio-*`, and the five final `native-fsio-*`
+receipts identified in the stage record. All disposable disks were on G: and
+deleted on success/failure. Prior crashes and harness failures are preserved.
+The shared copy path now distinguishes errors from EOF and checks input bytes
+consumed; local and Unix V7 text writers retain their conversion while reporting
+consumption consistently. This qualification does not cover power-loss recovery,
+Linux, other native revisions/media, or the BSD FFS/UFS implementation.
+
+The completed PUTR successor now also passes its 790 native-capture observations
+and 304 native checks. The current fsio binary reads all 152 supported boundary
+files newly written by PUTR; the fsio -> PUTR -> fsio matrix preserves logical
+bytes, allocation bytes, layout, EOF, date and protection at the same boundaries.
+The historical reverse-interoperability crash test now passes safe legacy
+diagnosis plus raw/named extraction. See `completion.json`, `COMPLETION.md` and
+the PUTR native/cross-tool receipts in the evidence root above. The earlier
+`fsio-stage.json` is an immutable intermediate snapshot, not the current status
+of the later PUTR/cross-tool work.

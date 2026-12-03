@@ -164,6 +164,7 @@ struct mountedFS {
                                         /* file system use */
   FILE                  *container;     /* Container file access */
   off_t                 skip;           /* Data to skip in container file */
+  int                   ioerror;        /* Transfer/commit error, distinct from EOF */
   union {
     struct DOS11data    _dos11;
     struct RT11data     _rt11;

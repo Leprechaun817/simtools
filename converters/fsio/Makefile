@@ -7,7 +7,7 @@ INSTALL=install
 CC=gcc
 
 EXECUTABLE=fsio
-SOURCES=fsio.c declib.c tape.c dos11.c rt11.c dosmt.c local.c os8.c unixv7.c
+SOURCES=fsio.c declib.c tape.c dos11.c dos11_names.c rt11.c dosmt.c local.c os8.c unixv7.c
 INCLUDES=fsio.h declib.h tape.h dos11.h rt11.h dosmt.h os8.h unixv7.h
 LIBS=-lreadline
 MANPAGE=fsio.1

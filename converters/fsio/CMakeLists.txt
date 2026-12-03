@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.21)
 project(fsio LANGUAGES C)
 
 option(FSIO_USE_READLINE "Use GNU Readline for interactive command editing" OFF)
-add_executable(fsio fsio.c declib.c tape.c dos11.c rt11.c dosmt.c local.c
+add_executable(fsio fsio.c declib.c tape.c dos11.c dos11_names.c rt11.c dosmt.c local.c
     os8.c unixv7.c)
 set_target_properties(fsio PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED YES
     C_EXTENSIONS YES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/bin")
@@ -40,8 +40,23 @@ add_custom_command(TARGET fsio POST_BUILD
 
 include(CTest)
 if(BUILD_TESTING AND WIN32)
+    add_executable(fsio_dos11_guard tests/dos11_guard.c dos11_names.c declib.c)
+    target_compile_definitions(fsio_dos11_guard PRIVATE DEBUG _FILE_OFFSET_BITS=64
+        _BSD_SOURCE _POSIX_THREAD_SAFE_FUNCTIONS)
+    target_compile_options(fsio_dos11_guard PRIVATE -Wall -Wextra -Wshadow -Wpedantic)
+    set_target_properties(fsio_dos11_guard PROPERTIES C_STANDARD 11
+        JOB_POOL_COMPILE fsio_serial JOB_POOL_LINK fsio_serial)
+    add_test(NAME fsio.dos11-guard COMMAND fsio_dos11_guard)
+    set_tests_properties(fsio.dos11-guard PROPERTIES RUN_SERIAL TRUE TIMEOUT 15)
     find_program(FSIO_PWSH pwsh PATHS "C:/Program Files/PowerShell/7"
         NO_DEFAULT_PATH REQUIRED)
+    foreach(case IN ITEMS boundaries malformed operations geometry edges)
+        add_test(NAME fsio.dos11-${case} COMMAND "${FSIO_PWSH}" -NoProfile -File
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/Check-Dos11Profiles.ps1"
+            -Executable "$<TARGET_FILE:fsio>" -Case "${case}"
+            -EvidenceRoot "${CMAKE_CURRENT_BINARY_DIR}/profile-checks")
+        set_tests_properties(fsio.dos11-${case} PROPERTIES RUN_SERIAL TRUE TIMEOUT 300)
+    endforeach()
     foreach(case IN ITEMS commands local dos11 rt11-default rt11-rk05 rt11-rl01
             rt11-rl02 rt11-rx01 rt11-rx02 rt11-extra os8-rk05 os8-rx01
             os8-rx02 os8-extra dosmt dosmt-extended unixv7-default
@@ -55,7 +70,7 @@ if(BUILD_TESTING AND WIN32)
     endforeach()
 endif()
 install(TARGETS fsio RUNTIME DESTINATION bin)
-install(FILES fsio.txt fsioSimh.txt README.cmake.md windows-gcc-validation.md
+install(FILES fsio.txt fsioSimh.txt README.cmake.md windows-gcc-validation.md dos11-profiles.md
     fsio.h unixv7.h DESTINATION share/doc/fsio)
 install(FILES fsio.1 fsio-dos11.1 fsio-rt11.1 fsio-dosmt.1 fsio-os8.1
     fsio-unixv7.1 DESTINATION share/man/man1)

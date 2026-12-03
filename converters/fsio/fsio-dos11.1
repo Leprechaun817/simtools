@@ -17,6 +17,18 @@ entries.
 .SH COPY OPERATION
 In ASCII mode ('-a'), characters will be converted to 7-bits and NULL and
 delete characters will not be copied.
+.SH NAMED DOS/XXDP PROFILES
+Use mount -p PROFILE with dos-v004a, dos-v09-19, dos-v10-01a,
+xxdp-rk05-1976 (RK05), or xxdp-rl02-xm25 (RL02).
+Profile tokens are case-insensitive; info displays the interpretation and
+physical/supported geometry. No version is inferred from a disk.
+Copy -r exports validated allocation payload to a local binary file only.
+It does not bypass structural checks. Copy -c N requests contiguous allocation;
+RL02 contiguous output and empty contiguous RK05 XXDP output are rejected.
+Early DOS and XXDP preserve full block payload and padding. Later DOS uses
+the recorded logical end. Ambiguous legacy EOF and native empty-CLOSE anomalies
+diagnose rather than inventing an original byte count.
+See the installed dos11-profiles.md for exact targets, semantics and limits.
 .SH SET OPERATION
 The following \fIset\fP commands are supported:
 .br

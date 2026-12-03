@@ -42,6 +42,7 @@
 #endif
 
 #include "fsio.h"
+extern struct mountedFS localMount;
 
 /*++
  *      l o c a l I n f o
@@ -258,7 +259,7 @@ static void localDeleteFile(
   char *fname
 )
 {
-  fclose(file);
+  if (fclose(file) != 0) localMount.ioerror = 1;
 
   if (unlink(fname) != 0)
     fprintf(stderr, "delete: failed to delete \"%s\"\n", fname);
@@ -321,8 +322,10 @@ static size_t localReadFile(
     char *bufr = buf;
     int readlen;
 
-    if (fgets(bufr, buflen - 1, file) == NULL)
+    if (fgets(bufr, buflen - 1, file) == NULL) {
+      if (ferror(file)) localMount.ioerror = 1;
       return 0;
+    }
 
     /*
      * Translate terminating \n into \r\n unless it is already there
@@ -335,7 +338,9 @@ static size_t localReadFile(
     }
     return strlen(bufr);
   }
-  return fread(buf, sizeof(char), buflen, file);
+  size_t n = fread(buf, sizeof(char), buflen, file);
+  if (ferror(file)) localMount.ioerror = 1;
+  return n;
 }
 
 /*++
@@ -365,6 +370,7 @@ static size_t localWriteFile(
   size_t buflen
 )
 {
+  size_t consumed = buflen;
   if (SWISSET('a')) {
     char *bufw = buf;
 
@@ -374,7 +380,12 @@ static size_t localWriteFile(
         buflen--;
       }
   }
-  return fwrite(buf, sizeof(char), buflen, file);
+  if (fwrite(buf, sizeof(char), buflen, file) != buflen) {
+    localMount.ioerror = 1;
+    return 0;
+  }
+  /* Report input consumed, including a CR removed by text conversion. */
+  return consumed;
 }
 
 /*++

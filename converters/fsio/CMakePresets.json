@@ -23,7 +23,7 @@
     }
   }],
   "buildPresets": [{"name": "winlibs-x64", "configurePreset": "winlibs-x64",
-    "targets": ["fsio"], "jobs": 1}],
+    "targets": ["fsio", "fsio_dos11_guard"], "jobs": 1}],
   "testPresets": [{"name": "winlibs-x64", "configurePreset": "winlibs-x64",
     "output": {"outputOnFailure": true},
     "execution": {"jobs": 1, "noTestsAction": "error"}}]

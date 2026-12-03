@@ -2998,6 +2998,7 @@ static size_t unixv7WriteFile(
   size_t buflen
 )
 {
+  size_t consumed = buflen;
   if (SWISSET('a')) {
     char *bufw = buf;
 
@@ -3007,7 +3008,13 @@ static size_t unixv7WriteFile(
         buflen--;
       }
   }
-  return unixv7WriteBytes(file, buf, buflen);
+  if (buflen > 0x7fffffffU ||
+      (size_t)unixv7WriteBytes(file, buf, (int)buflen) != buflen) {
+    ((struct unixv7OpenFile *)file)->mount->ioerror = 1;
+    return 0;
+  }
+  /* copy checks input consumption; CRLF conversion may write fewer bytes. */
+  return consumed;
 }
 
 /*++

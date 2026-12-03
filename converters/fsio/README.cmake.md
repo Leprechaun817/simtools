@@ -67,8 +67,9 @@ full Unicode/extended-length path support is not claimed.
 Relevant format details:
 
 - **DOS-11:** create a UFD before writing: `set dd: ufd [1,1]`. The supported
-  `newfs` image is 4800 blocks of 512 bytes. `copy -c N` requests contiguous
-  allocation; it is outside this initial qualification's linked-file coverage.
+  legacy `newfs` image is 4800 blocks of 512 bytes. For native-initialized media,
+  use the [named DOS/XXDP profiles](dos11-profiles.md), including qualified
+  contiguous file operations and host-only raw allocation export.
 - **RT-11:** default `newfs` creates 65535 blocks. `-t` also accepts `rk05`,
   `rl01`, `rl02`, `rx01`, `rx02`. Mount floppies with `-t rx01`/`-t rx02`.
   Use `-e N` for extra directory bytes; odd values round up. `%` and `*` match

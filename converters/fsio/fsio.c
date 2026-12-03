@@ -325,9 +325,9 @@ struct command {
   cmd_t         func;                   /* Command execution function */
 } cmdTable[] = {
 #ifdef DEBUG
-  { "mount", OPTIONS("dfo:rt:x"), 3, 3, 0, doMount },
+  { "mount", OPTIONS("dfo:p:rt:x"), 3, 3, 0, doMount },
 #else
-  { "mount", OPTIONS("fo:rt:x"), 3, 3, 0, doMount },
+  { "mount", OPTIONS("fo:p:rt:x"), 3, 3, 0, doMount },
 #endif
   { "umount", NULL, 1, 1, 0, doUmount },
   { "newfs", OPTIONS("b:e:i:t:"), 2, 2, 0, doNewfs },
@@ -336,7 +336,7 @@ struct command {
   { "info", NULL, 1, 1, 0, doInfo },
   { "dir", OPTIONS("fn"), 1, 1, 0, doDir },
   { "dump", OPTIONS("bcdnwx"), 1, 1, 0, doDump },
-  { "copy", OPTIONS("ac:np"), 2, 2, 0, doCopy },
+  { "copy", OPTIONS("ac:npr"), 2, 2, 0, doCopy },
   { "type", OPTIONS("n"), 1, 1, 0, doType },
   { "delete", NULL, 1, 1, 0, doDelete },
   { "status", NULL, 0, 0, 0, doStatus },
@@ -819,6 +819,10 @@ static void doMount(void)
   if (checkDev(words[0]) != 0) { 
     if (lookupDev(words[0]) == NULL) {
       if ((filesys = lookupFS(words[2])) != NULL) {
+        if (SWISSET('p') && strcmp(filesys->fstype, "dos11") != 0) {
+          fprintf(stderr, "mount: -p profiles apply only to dos11\n");
+          return;
+        }
         if (filesys->mount == NULL) {
           fprintf(stderr,
                   "mount: \"%s\" is not a mountable filesystem\n", words[2]);
@@ -1277,6 +1281,13 @@ static void doCopy(void)
     fsSrc = mountSrc->filesys;
     fsDest = mountDest->filesys;
 
+    if (SWISSET('r') && (SWISSET('a') || SWISSET('n') ||
+        strcmp(fsSrc->fstype, "dos11") || strcmp(fsDest->fstype, "local"))) {
+      fprintf(stderr, "copy: -r requires binary DOS/XXDP-to-local export\n");
+      return;
+    }
+    mountSrc->ioerror = mountDest->ioerror = 0;
+
     if (mountSrc == mountDest) {
       if ((fsDest->flags & FS_1OPENFILE) != 0) {
         fprintf(stderr,
@@ -1295,31 +1306,43 @@ static void doCopy(void)
 
     if ((fileSrc = (*fsSrc->openFileR)(mountSrc, unitSrc, fnameSrc)) != NULL) {
       off_t size = (*fsSrc->fileSize)(fileSrc);
-      unsigned long contig;
+      unsigned long long contig;
 
       if (SWISSET('c')) {
-        contig = strtoul(SWGETVAL('c'), &endptr, 10);
-        if (*endptr != '\0') {
-          fprintf(stderr, "copy: Invalid character in '-c' argument\n");
+        errno = 0;
+        contig = strtoull(SWGETVAL('c'), &endptr, 10);
+        if (errno || endptr == SWGETVAL('c') || *endptr != '\0' ||
+            *SWGETVAL('c') == '-' || !mountDest->blocksz ||
+            contig > INT64_MAX / mountDest->blocksz) {
+          fprintf(stderr, "copy: Invalid character or overflowing '-c' argument\n");
           (*fsSrc->closeFile)(fileSrc);
           return;
         }
         if (contig != 0)
-          size = MAX(size, (long)(contig * mountDest->blocksz));
+          size = MAX(size, (off_t)(contig * mountDest->blocksz));
       }
 
       if ((fileDest = (*fsDest->openFileW)(mountDest, unitDest, fnameDest, size)) != NULL) {
         char buf[BFRSIZ];
         size_t len;
+        int failed = 0;
 
-        while ((len = (*fsSrc->readFile)(fileSrc, buf, BFRSIZ)) != 0) {
-          if ((*fsDest->writeFile)(fileDest, buf, len) == 0) {
+        if (!strcmp(fsSrc->fstype, "dos11") && !strcmp(fsDest->fstype, "dos11") &&
+            !dos11PrepareCopy(fileSrc, fileDest)) failed = 1;
+
+        while (!failed && (len = (*fsSrc->readFile)(fileSrc, buf, BFRSIZ)) != 0) {
+          if ((*fsDest->writeFile)(fileDest, buf, len) != len) {
             fprintf(stderr, "copy: Error writing \"%s\"\n", fnameDest);
+            failed = 1;
             break;
           }
         }
+        failed |= mountSrc->ioerror || mountDest->ioerror;
+        if (failed && !strcmp(fsDest->fstype, "dos11")) dos11AbortWrite(fileDest);
         (*fsDest->closeFile)(fileDest);
         (*fsSrc->closeFile)(fileSrc);
+        if (failed || mountDest->ioerror || mountSrc->ioerror)
+          fprintf(stderr, "copy: transfer or close failed; output is not qualified\n");
       } else {
         fprintf(stderr,
                 "copy: failed to open \"%s\" for write\n", fnameDest);
