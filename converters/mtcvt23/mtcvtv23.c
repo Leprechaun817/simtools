@@ -24,60 +24,14 @@
    in this Software without prior written authorization from Robert M Supnik.
 */
 
-#include <stddef.h>
+#include "../support/tpc_read.h"
 #include <stdlib.h>
-#include <stdio.h>
-#include <string.h>
-#define FLPSIZ 65536
-int main (int argc, char *argv[])
+
+int main(int argc, char **argv)
 {
-int i, k, wc, fc, rc;
-unsigned char bc[4] = { 0 };
-unsigned char buf[FLPSIZ];
-char *ppos, oname[256];
-FILE *ifile, *ofile;
-
-if ((argc < 2) || (argv[0] == NULL)) {
-	printf ("Usage is: verb file [file...]\n");
-	exit (0);  }
-
-for (i = 1; i < argc; i++) {
-	strcpy (oname, argv[i]);
-	if ((ppos = strrchr (oname, '.')))
-		strcpy (ppos, ".tap");
-	else
-		strcat (oname, ".tap");
-	ifile = fopen (argv[i], "rb");
-	if (ifile == NULL) {
-		printf ("Error opening file: %s\n", argv[i]);
-		exit (0);  }
-	ofile = fopen (oname, "wb");
-	if (ofile == NULL) {
-		printf ("Error opening file: %s\n", oname);
-		exit (0);  }
-
-	printf ("Processing file %s\n", argv[i]);
-	fc = 1; rc = 0;
-	for (;;) {
-		k = fread (bc, sizeof (char), 2, ifile);
-		if (k == 0) break;
-		wc = ((unsigned int) bc[1] << 8) | (unsigned int) bc[0];
-		wc = (wc + 1) & ~1;
-		fwrite (bc, sizeof (char), 4, ofile);
-		if (wc) {
-			k = fread (buf, sizeof (char), wc, ifile);
-			for ( ; k < wc; k++) buf[k] =0;
-			fwrite (buf, sizeof (char), wc, ofile);
-			fwrite (bc, sizeof (char), 4, ofile);
-			rc++;  }
-		else {	if (rc) printf ("End of file %d, record count = %d\n", fc, rc);
-			else printf ("End of tape\n");
-			fc++;
-			rc = 0;  }
-		}
-	fclose (ifile);
-	fclose (ofile);
-	}
-
-return 0;
+    if (argc < 2) {
+        fprintf(stderr, "Usage: mtcvtv23 file [file ...]\n");
+        return EXIT_FAILURE;
+    }
+    return convert_tape_files(argc - 1, argv + 1, ".tap", 0, TPC_PADDED, tpc_to_simh);
 }

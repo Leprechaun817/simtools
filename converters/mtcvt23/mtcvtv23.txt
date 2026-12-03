@@ -1,4 +1,4 @@
-mtcvtv23 converts a tape images in .tpc format to .tap format.
+mtcvtv23 converts tape images in .tpc format to .tap format.
 
 .tpc format tape images have the format
 
@@ -9,7 +9,9 @@ mtcvtv23 converts a tape images in .tpc format to .tap format.
 	:
 	2 bytes = 0000 for end of file
 
-and so on.  This is the format produced by various UNIX utilities
+A record with an odd length has an extra alignment byte after the data.
+Lengths are little endian and exclude this byte. The pre-V2.3 reader carries
+the alignment byte into the .tap image. This is the layout used by various UNIX utilities
 for dumping tape images.
 
 .tap format tape images have the format
@@ -23,7 +25,8 @@ for dumping tape images.
 	:
 	4 bytes = 00000000 for end of file
 
-and so on.  This is the tape format expected by simh, Tim Stark's TS10,
+An odd-length record has one alignment byte before its trailing length.
+This is the tape format expected by simh, Tim Stark's TS10,
 and John Wilson's E11.
 
 mtcvtv23 is invoked by

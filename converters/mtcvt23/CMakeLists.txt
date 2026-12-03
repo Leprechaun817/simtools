@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.23)
+project(mtcvtv23 LANGUAGES C)
+include(../support/Converter.cmake)
+target_sources(mtcvtv23 PRIVATE ../support/tape_convert.c ../support/tpc_read.c)
+install(FILES mtcvtv23.txt DESTINATION share/doc/mtcvtv23)
