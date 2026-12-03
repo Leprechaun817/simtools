@@ -46,7 +46,7 @@ function Run-Putr([string[]]$Commands, [string]$ExpectedError = '') {
     else { Assert-True ($text -notmatch '(?m)^\?|^[A-Z]+\?\s*$') "Unexpected PUTR diagnostic: $text" }
     return $text
 }
-function Run-Native([string]$Tool, [string[]]$Arguments, [string]$InputText = '') {
+function Run-Native([string]$Tool, [string[]]$Arguments, [string]$InputText = '', [string]$ExpectedError = '') {
     $script:sequence++
     $stem = Join-Path $evidence ('{0:D3}-native' -f $script:sequence)
     $psi = [Diagnostics.ProcessStartInfo]::new($Tool)
@@ -67,7 +67,9 @@ function Run-Native([string]$Tool, [string[]]$Arguments, [string]$InputText = ''
         $out=$outTask.GetAwaiter().GetResult(); $err=$errTask.GetAwaiter().GetResult()
         [IO.File]::WriteAllText($stem+'.stdout.txt',$out); [IO.File]::WriteAllText($stem+'.stderr.txt',$err)
         @{exitCode=$process.ExitCode;timedOut=$timedOut} | ConvertTo-Json | Set-Content -LiteralPath ($stem+'.result.json')
-        Assert-True (-not $timedOut -and $process.ExitCode -eq 0 -and -not $err) "Native tool failed: $out $err"
+        Assert-True (-not $timedOut -and $process.ExitCode -eq 0) "Native tool failed: $out $err"
+        if($ExpectedError){Assert-True ($err -match $ExpectedError) "Missing diagnostic: $err"}
+        else {Assert-True (-not $err) "Unexpected native diagnostic: $err"}
         Assert-True ($out -notmatch '(?im)(Error opening|Failure copying|No files matching|not properly dismounted|does not appear|Invalid |Internal error|Corrupt )') "Native diagnostic: $out"
         return $out
     } finally {
@@ -223,9 +225,14 @@ try {
             Inspect-DosBatch
             Check-Bytes 'RAW.BIN' $payload
             if($Case -eq 'dosbatch-fsio-interop') {
-                # Separate diagnostic reproducer; this lane is not qualified.
-                Run-Native $fsio @('-q') "mount dd DISK.DSK dos11`nset dd: ufd [1,1]`ncopy dd:BACK.BIN FSIO.BIN`numount dd`n" | Out-Null
+                # Successor to the retained historical access-violation receipt:
+                # ambiguous legacy EOF diagnoses, bounded raw and early profile work.
+                Run-Native $fsio @('-q') "mount dd DISK.DSK dos11`nset dd: ufd [1,1]`ncopy dd:BACK.BIN BAD.BIN`ncopy -r dd:BACK.BIN FSIO.BIN`numount dd`n" 'ambiguous' | Out-Null
+                Assert-True (-not(Test-Path (Join-Path $work 'BAD.BIN'))) 'Ambiguous EOF created output'
                 Check-Bytes 'FSIO.BIN' $payload
+                Run-Native $fsio @('-q') "mount -p dos-v004a dd DISK.DSK dos11`ncopy dd:BACK.BIN NAMED.BIN`numount dd`n" | Out-Null
+                Check-Bytes 'NAMED.BIN' $payload
+                $record.dosbatchFsioWriteInteropQualified='legacy raw and explicit dos-v004a interpretation'
             } else {
                 Run-Putr @('mount x: DISK.DSK /rk05 /dosbatch','copy/b x:BACK.BIN BACK.BIN') | Out-Null
                 Check-Bytes 'BACK.BIN' $payload

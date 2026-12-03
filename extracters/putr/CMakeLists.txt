@@ -19,7 +19,7 @@ add_custom_command(OUTPUT "${putr_binary}"
     COMMAND "${PUTR_PWSH}" -NoProfile -File "${CMAKE_CURRENT_SOURCE_DIR}/scripts/Build-Putr.ps1"
         -BuildDirectory "${CMAKE_CURRENT_BINARY_DIR}"
         -AssemblerDirectory "${PUTR_ASSEMBLER_DIR}" -DosBox "${PUTR_DOSBOX}"
-    DEPENDS putr.asm scripts/Build-Putr.ps1 scripts/Invoke-PutrDosBox.ps1
+    DEPENDS putr.asm dosprof.inc scripts/Build-Putr.ps1 scripts/Invoke-PutrDosBox.ps1
         scripts/Check-PutrEncoding.ps1 "${PUTR_ASSEMBLER_DIR}/JWasmd.exe" "${PUTR_ASSEMBLER_DIR}/hdpmi32.exe"
     BYPRODUCTS "${CMAKE_CURRENT_SOURCE_DIR}/putr.com" "${CMAKE_CURRENT_BINARY_DIR}/build-result.json"
     JOB_POOL putr_serial VERBATIM
@@ -36,6 +36,17 @@ if(BUILD_TESTING)
             -EvidenceRoot "${CMAKE_CURRENT_BINARY_DIR}/checks" -DosBox "${PUTR_DOSBOX}")
         set_tests_properties(putr.${case} PROPERTIES RUN_SERIAL TRUE TIMEOUT 180)
     endforeach()
+    add_test(NAME putr.dosbatch-fsio-interop COMMAND "${PUTR_PWSH}" -NoProfile -File
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/Check-Putr.ps1" -Executable "${putr_binary}"
+        -Case dosbatch-fsio-interop -EvidenceRoot "${CMAKE_CURRENT_BINARY_DIR}/checks")
+    set_tests_properties(putr.dosbatch-fsio-interop PROPERTIES RUN_SERIAL TRUE TIMEOUT 180)
+    foreach(case IN ITEMS read boundaries malformed operations geometry edges io segments interop)
+        add_test(NAME putr.profiles.${case} COMMAND "${PUTR_PWSH}" -NoProfile -File
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/Check-PutrProfiles.ps1"
+            -Executable "${putr_binary}" -Case "${case}"
+            -EvidenceRoot "${CMAKE_CURRENT_BINARY_DIR}/profile-checks")
+        set_tests_properties(putr.profiles.${case} PROPERTIES RUN_SERIAL TRUE TIMEOUT 600)
+    endforeach()
 endif()
 install(FILES "${putr_binary}" DESTINATION putr)
-install(FILES README LICENSE putr.doc README.cmake.md windows-dos-validation.md dosbox-putr.conf DESTINATION putr)
+install(FILES README LICENSE putr.doc README.cmake.md windows-dos-validation.md dos-profiles.md dosbox-putr.conf DESTINATION putr)

@@ -1,5 +1,70 @@
 # PUTR Windows-host / DOS qualification
 
+## Current named DOS/XXDP qualification, 2026-11-17
+
+The [profile contract](dos-profiles.md) supersedes the historical open DOS/BATCH
+interoperability issue below for its five named targets. Source baseline is
+`b3fa7c836cc27fd379421b3bf06ca254d6b44bb2`, plus the authorized local implementation.
+No staging, commit or push was performed.
+
+Current PUTR.COM is **53,899 bytes**, SHA-256
+`10919A32211832E6F7D68276850F596A3A7232C5A210E570F5BC432FF42A6D60`.
+JWasm 2.21 under the same pinned DOSBox assembles it with zero warnings/errors
+and all **22 encoding checks** pass. The COM starts at 0x100, the 512-byte stack
+ends at 0xD38B, and 11,381 bytes remain in the near segment for the existing heap.
+The bounded validation workspace is separately reserved from the large I/O
+buffer; its sizes and limits are documented in the profile contract.
+
+- The full **21/21 CTest groups passed** (255.23 seconds), including all twelve
+  original regressions. A subsequent added cross-tool group passed **1/1**
+  (64.36 seconds): the current inventory contains 22 groups, with no unresolved
+  failures, skips or disabled tests. This was not a single 22-group run.
+- Nine profile groups contain 88 recorded cases, many batching multiple
+  assertions: 170 boundary combinations (152 supported, 18 required refusals),
+  20 cross-profile directions, same-profile copies, replacement/shrink/reuse,
+  directory transitions, full fixed directories, bitmap/end-of-device allocation,
+  malformed/ambiguous data, readonly/CLI constraints and legacy safety.
+- Seven DOS INT 21h injections exercise short reads/writes, explicit read/write
+  failures and commit failure against the unchanged production COM. The helper
+  verifies that each injection fired. Read failures do not mutate the disk;
+  tested replacement write failures retain the old entry. Partial metadata
+  updates after real I/O failure are explicitly diagnosed, not called atomic.
+- Large transfers at 32,769, 65,536 and 131,073 bytes cross buffer/segment
+  boundaries. Text-copy shrinkage and valid final links are checked separately.
+- **790 retained native observations** pass logical/raw comparison in labelled
+  derived containers: V004A 47, V09 80, V10 zero-EBP follow-up 6, RK05 XXDP 250,
+  RL02 XXDP 407. These are not retained original disk images.
+- **304 native read checks** pass across warm/cold runs on the five pinned
+  native systems: DOS counted READ/repeated EOF/canaries; RK05 XXDP linked
+  paper extraction and contiguous GET; RL02 READ/native disk copies; valid
+  absolute LOAD for both XXDP targets. fsio reads all 152 utility-created test
+  files. A separate fsio -> PUTR -> fsio matrix checks those same supported
+  profile/layout/length combinations and preserves allocation/metadata/payload.
+- Native media are freshly initialized except V10, which uses a disposable copy
+  of its pinned native-initialized distribution: no matching SYSLOD is supplied.
+- Installed and utility-folder copies match the build digest. Each passes
+  commands, RT-11 and all 170 profile boundary combinations with checked G:
+  cleanup. There are no extra runtime/compiler DLL dependencies for the COM.
+
+All actual media remain on G: and each case verifies deletion, including failed
+development attempts. Original archival media and failed/historical receipts
+remain preserved. Current and historical evidence, source snapshots, build
+listing, profile receipts, native logs and completion inventory are kept in
+`D:\GitHub\CS_Printf_Library\artifacts\SimtoolsArchiveReview\putr-fsio-implementation-20261117`.
+The former fsio access violation is retained there as baseline evidence; the
+successor test now checks safe legacy diagnosis and successful raw/named export.
+
+The scope is the five named implementations and media in the profile guide,
+not all DOS/XXDP revisions. No native formatter, repair facility, full calendar/
+permissions emulation, Linux build, physical-device support or power-loss
+recovery guarantee was added. Native export-loss observations remain evidence
+and are not reproduced as tool behavior.
+
+## Historical initial build and qualification, 2026-11-12
+
+The remainder records the original build and its then-open interoperability
+issue. Its hashes, failures, limits and claims describe that historical state.
+
 Date: 2026-11-12 (America/New_York). Source baseline:
 `8218455bae631c3189ce88600c2472458299bd2a`, plus the local build, test, and four
 assembly annotations documented in [README.cmake.md](README.cmake.md).

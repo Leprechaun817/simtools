@@ -6,6 +6,11 @@ the source using the upstream **JWasm 2.21 DOS binary**, running under the
 qualified `D:\GitHub\dosbox-staging\dosbox.exe`. GCC is not applicable to this
 assembly source. CMake and Ninja orchestrate the serial DOS build and checks.
 
+The 2026-11-17 DOS/XXDP implementation and native qualification are documented in
+[dos-profiles.md](dos-profiles.md). This includes named profiles, bounded reads,
+raw export, contiguous writes, safe capacity preflight and replacement. The
+original JWasm instruction-width and branch annotations remain enforced.
+
 ## Configure, build, test, install
 
 Use PowerShell 7, from `D:\GitHub\simtools\extracters\putr`:
@@ -43,9 +48,8 @@ Locations:
 - Local installation: `D:\GitHub\simtools\bld\install\dos\putr\PUTR.COM`.
 - Logs, listings, provenance, and receipts: `D:\GitHub\simtools\bld\dos\putr`.
 
-Unlike the preceding Windows EXEs, upstream `putr.com` is already tracked in
-Git. A successful deployment therefore appears as a local binary modification.
-The original supplied COM used for comparison is retained in the ignored
+In the current checkout, generated COM output is not tracked in Git. The original
+supplied COM used for comparison is retained in the ignored
 `bld/dos/putr/upstream` evidence directory. No Git staging or delivery is implied.
 
 ## Behavior-preserving source annotations
@@ -127,8 +131,9 @@ SAV, BIN, BAS, BAC, FCL, TMP, DAT, LST, and PAL (XXX is the fallback marker).
 Do not use arbitrary OS/8 extensions such as BN/TX for that format. In the
 qualified text round trip, the original and rebuilt programs both retain a
 trailing Ctrl-Z byte when extracting PUTR.SAV tape text; the RT-11 and OS/8
-cases do not. Linked DOS/BATCH blocks carry 510 payload bytes; binary reads
-include final-block slack and do not promise the original host byte length.
+cases do not. Linked DOS/BATCH blocks carry 510 payload bytes. Legacy, early DOS
+and XXDP binary reads include final-block slack; named V09/V10 profiles honor
+their counted EOF. See the profile guide before exchanging DOS/XXDP images.
 
 Initialization is implemented for RT-11 and OS/8-related formats, including
 PUTR.SAV DECtape. RSTS, DOS/BATCH, and XXDP+ write support does not imply that
@@ -139,8 +144,8 @@ See the bundled ASCII `putr.doc` and source for additional device switches.
 ## Qualification and known limitation
 
 See [windows-dos-validation.md](windows-dos-validation.md) for the actual tested
-scope, comparison against the supplied COM, and the open DOS/BATCH-to-fsio
-interoperability issue. A passing source build is not a claim that every format,
+scope, historical comparison against the supplied COM, and the resolved bounded
+DOS/XXDP interchange qualification. A passing source build is not a claim that every format,
 physical device, historical DOS version, or DEC guest has been qualified.
 
 Run a focused test with `tests/Check-Putr.ps1`, supplying `-Executable`, `-Case`,
@@ -149,6 +154,9 @@ deleted in `finally`, after the owned emulator/tool has exited. Logs and small
 byte-comparison receipts are retained. Abrupt termination of PowerShell or the
 host can bypass `finally`; inspect the recorded case path before resuming.
 
-`-Case dosbatch-fsio-interop` is a separate diagnostic reproducer and is expected
-to fail with the currently recorded fsio build. It is not included as a passing,
-skipped, or disabled CTest case. Its failure receipts remain evidence.
+`-Case dosbatch-fsio-interop` now verifies safe legacy diagnosis and successful
+raw/named-profile extraction; it is included in CTest. Its historical crash
+receipts remain evidence. `tests/Check-PutrProfiles.ps1` supplies the named-profile
+boundary, corruption, directory, capacity, copy, DOS I/O fault and segment tests.
+The native capture replay and actual SIMH guest runs are retained separately in
+the project's SimtoolsArchiveReview evidence directory.

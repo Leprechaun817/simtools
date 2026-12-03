@@ -331,6 +331,9 @@ _=0
 	defw	logd		;logical device name (right-justified)
 	defw	logu		;flag,,unit #
 	defw	hwtype		;hardware type (image file, floppy, etc.)
+	defw	pxprof
+	defw	pxphys
+	defw	pxunsafevol
 	defw	fsys,0		;file system structure
 	defb	wsize,2		; low byte is word size (12d or 16d)
 	defw	med		;medium type (RX01, etc.)
@@ -864,7 +867,10 @@ infl11:	; put up banner
 ; Main loop.
 ;
 ;-
-mloop:	; reset everything (in case error abort, ^C, or 'Q' from **MORE**)
+mloop:	mov cs:pxallow,0
+	mov cs:pxcache,0
+	 mov cs:pxraw,0
+	; reset everything (in case error abort, ^C, or 'Q' from **MORE**)
 	mov	ax,cs		;copy cs
 	mov	ds,ax		;to all
 	mov	es,ax
@@ -1215,6 +1221,7 @@ copy:	mov	ax,ds:bindef	;get default ASCII/binary flag
 	mov	ds:devflg,al	;no /DEV yet
 	mov	ds:clusiz,ax	;no /CLUSTERSIZE:n
 	mov	ds:contig,al	;no /CONTIGUOUS yet
+	 mov ds:pxraw,al
 	mov	ds:ovride,al	;don't override protection on output
 	call	copswt		;check for switches
 	; get input filespec
@@ -1239,6 +1246,7 @@ copy:	mov	ax,ds:bindef	;get default ASCII/binary flag
 	call	ss:savcwd[bp]	;save dir
 	call	copswt		;check for switches
 	call	confrm		;make sure EOL
+	call pxrawcheck
 	; decide what we're doing
 	mov	al,ds:devflg	;get /DEV, /FIL flag
 	test	al,al		;either specified?
@@ -1286,6 +1294,7 @@ copy5:	; check next file
 	; it's a match, type filenames
 	mov	byte ptr ds:notfnd,0 ;found one
 	call	flush		;display filename
+	call pxsource
 	; open output file
 	mov	bp,ds:outdev	;get output device
 	call	ss:dsrini[bp]	;init DSR
@@ -1347,6 +1356,7 @@ copsws	label	byte
 	kw	<CO-NTIGUOUS>,copctg ;/CONTIGUOUS (contig output if possible)
 	kw	<D-EVICE>,copdev ;/DEVICE (source and/or dest are whole dev)
 	kw	<F-ILES>,copfil	;/FILES (use w/DEV to say src or dst is file)
+	kw	<RAW->,pxrawswitch
 	kw	<OVERRIDE->,copovr ;/OVERRIDE (override prot on output file)
 	db	0
 ;
@@ -3486,7 +3496,8 @@ insg4:	jmp	outran		;number out of range
 ; MOUNT X: SCSI5: /MSCP/RT11/PART:1
 ;
 ;-
-mount:	xor	bx,bx		;get logical dev name
+mount:	mov ds:pxallow,1
+	xor	bx,bx		;get logical dev name
 	mov	ds:othswt,0	;no "other" switches
 	call	gmount		;get MOUNT command line
 	push	word ptr ds:fremem ;save free memory pointer
@@ -3496,6 +3507,7 @@ mount:	xor	bx,bx		;get logical dev name
 	call	setmed		;set medium-related stuff
 	call	defsys		;figure out file system if needed
 	call	setsys		;set file system related stuff
+	call pxmountcheck
 	; do file-system-specific init
 	mov	bx,ss:fsys[bp]	;get it
 	mov	si,offset mntsys ;pt at table
@@ -3847,9 +3859,7 @@ tssmfd	label	word		;expected TSS/8 MFD contents
 	db	67*2,70		;retrieval list
 	db	-1		;end of list
 ;
-mntxx:	; mount new XXDP+ file system
-;;	mov	ss:curdir[bp],101h ;UIC=[1,1]
-	ret
+mntxx:	jmp mntdb
 ;+
 ;
 ; Set various things.
@@ -4064,7 +4074,8 @@ show8:	; add current partition/LD: size for RT-11
 show9:	mov	al,'s'		;add 's' if not
 	stosb
 show10:	cram	' in current volume'
-show11:	callr	flush
+show11:	call pxshow
+	callr	flush
 ;+
 ;
 ; TYPE {wildcard}
@@ -4607,6 +4618,7 @@ partab	label	byte
 mnttab	label	byte
 	kw	<I-NTERLEAVED>,intlv ;interleaved image file
 	kw	<NOI-NTERLEAVED>,noilv ;non-interleaved image file
+	kw	<PROFILE->,pxprofile
 	kw	<PA-RTITION>,part ;RT-11 partition #
 	kw	<RO-NLY>,ronly	;read-only access to device
 	kw	<RW->,rdwrt	;read/write access to device
@@ -7799,6 +7811,7 @@ dbdi:	; DOS/BATCH dir input init
 	cmp	ss:initf[bp],0	;already initted since last prompt?
 	jnz	dbdi1		;yes
 	inc	ss:initf[bp]	;no, but it will be
+	call pxensure
 	; allocate first dir blk buffer (nothing is possible if this fails)
 	mov	cx,dbdat	;begn of data field
 	add	cx,ss:pcs[bp]	;size of dir buffer
@@ -7815,7 +7828,8 @@ dbdi1:	; find dir and fetch retrieval
 	mov	word ptr ds:inent,2 ;start at first entry
 	ret
 ;
-dbdg:	; get DOS/BATCH dir entry
+dbdg:	call pxensure
+	; get DOS/BATCH dir entry
 	mov	ax,ss:dirwnd[bp] ;get current blk #
 	test	ax,ax		;UFD exists?
 	jz	dbdg3		;no, done
@@ -7842,6 +7856,7 @@ dbdg5:	add	si,ax		;point at dir entry
 	add	si,dbdat	;add base of data
 	test	word ptr [si],-1 ;null entry?
 	jz	dbdg		;yes, skip it (reload SI)
+	call pxcapture
 	mov	di,offset lbuf	;pt at LBUF
 	lodsw			;FILNAM
 	call	rad50
@@ -7872,7 +7887,11 @@ dbdg5:	add	si,ax		;point at dir entry
 	jnz	dbdg6		;yes
 	mov	ax,-2		;no, BX is accurate length, deduct link word
 	jmp	short dbdg7
-dbdg6:	inc	ax		;pt past last blk
+dbdg6:	cmp ss:pxprof[bp],0
+	je pxlegacycontig
+	xor ax,ax
+	jmp short dbdg7
+pxlegacycontig:	inc	ax		;pt past last blk
 	sub	ax,ds:stblk	;find length of contig file
 	mov	bx,ax		;copy
 	xor	ax,ax		;no link words in contig files, use whole clu
@@ -7974,7 +7993,8 @@ dbsum2:	mov	di,offset lbuf	;pt at buf
 	cram	' Free'
 	callr	flush		;flush, return
 ;
-dbop:	; open DOS/BATCH file for input
+dbop:	jmp pxopen
+	; historical entry retained below for comparison
 	mov	ax,ds:stblk	;get starting cluster #
 	mov	dx,ds:stblk+2
 	mov	ds:iblk,ax	;save
@@ -7984,7 +8004,8 @@ dbop:	; open DOS/BATCH file for input
 	clc			;happy
 	ret
 ;
-dbrd:	; read DOS/BATCH file data
+dbrd:	jmp pxreadfile
+	; historical reader retained below for comparison
 	test	word ptr ds:isize,-1 ;anything left?
 	jz	dbrd3		;no
 	test	byte ptr ds:fattr,200 ;contiguous file?
@@ -8049,6 +8070,7 @@ dbdo:	; DOS/BATCH dir output init
 	cmp	ss:initf[bp],0	;already initted since last prompt?
 	jnz	dbdo1		;yes
 	inc	ss:initf[bp]	;no, but it will be
+	call pxensure
 	; allocate first dir blk buffer (nothing is possible if this fails)
 	mov	cx,dbdat	;begn of data field
 	add	cx,ss:pcs[bp]	;size of dir buffer
@@ -8086,7 +8108,8 @@ dbcr:	; parse filename
 	test	al,al		;ends at end of string, right?
 	jnz	dbcr2
 	mov	ds:rtfile+4,bx	;save extension
-	; find out how many clusters this file will need
+	jmp pxcreate
+	; historical allocation follows (not used)
 	mov	bx,ss:pcs[bp]	;get cluster size
 	dec	bx		;-2 for link word
 	dec	bx		;BX = # data bytes per cluster
@@ -8148,7 +8171,8 @@ dbcr8:	call	dbfnew		;free the new cluster we added, if any
 ; multiple of the clustersize).
 ;
 ;-
-dbwr:	xor	dx,dx		;nothing written yet
+dbwr:	jmp pxwritefile
+	xor	dx,dx		;nothing written yet
 dbwr1:	; write next block
 	mov	ax,ss:pcs[bp]	;get pack cluster size
 	dec	ax		;find # data bytes per cluster
@@ -8230,7 +8254,8 @@ dbnxt2:	mov	ds:ofree,bx	;EOF, set both numbers to 0
 	mov	ds:onfree,bx
 	ret
 ;
-dbwl:	; write last partial sector
+dbwl:	jmp pxwritetail
+	; historical partial-sector writer
 	jcxz	dbwl1		;nothing to do
 	mov	dx,ss:pcs[bp]	;get pack cluster size
 	dec	dx		;find # data bytes per cluster
@@ -8263,7 +8288,8 @@ dbwl:	; write last partial sector
 dbwl1:	ret
 dbwl2:	jmp	nomem		;cluster too large
 ;
-dbcl:	; create a slot for this file in the UFD
+dbcl:	jmp pxclosefile
+	; historical close retained for comparison
 	call	dbslot		;find our free slot
 	jnc	dbcl3		;got it, skip
 	; we must have allocated a new UFD cluster, link it in
@@ -8516,7 +8542,8 @@ dbfnew:	mov	cx,ds:onew	;fetch cluster #
 	callr	dbcbit
 dbfnw1:	ret
 ;
-dbdl:	; delete file
+dbdl:	jmp pxdelete
+	; historical delete retained for comparison
 	mov	ax,ss:dirwnd[bp] ;get current blk #
 	test	ax,ax		;no UFD?
 	jz	dbdl2		;shouldn't happen
@@ -8547,7 +8574,7 @@ dbdel:	; mark UFD entry as free
 	mov	dx,ds:dbdat+14[bx+si] ;get length
 	test	dx,dx		;null file?
 	jz	dbdel1		;yes, nothing to do
-	test	byte ptr ds:dbdat+6+1,200 ;contiguous file?
+	test	byte ptr ds:dbdat+6+1[bx+si],200 ;contiguous file?
 	jz	dbdel2		;no
 	callr	dbcbit		;easy, clear bits and return
 dbdel1:	ret
@@ -9204,6 +9231,7 @@ dbfdir:	test	byte ptr ds:dbdrt[si],-1 ;is buf dirty?
 dbfdr1:	ret
 dbfdr2:	jmp	dirio
 ;
+include dosprof.inc
 	subttl	RT-11 file structure
 ;
 	comment	_
@@ -23171,6 +23199,7 @@ dosfil	db	80d dup(?)	;.ASCIZ result of DOSDG
 ;
 tarea	label	word
 tdev	dw	2 dup(?)	;logical device name, flag,,unit
+tprofile dw 1 dup(?)
 tfsys	dw	1 dup(?)	;disk structure type (RT11, OS8 etc.)
 tmed	dw	1 dup(?)	;disk medium type (RX50, etc.)
 tfnam	dw	2 dup(?)	;image filename ptr, length
