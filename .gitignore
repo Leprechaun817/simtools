@@ -214,6 +214,7 @@ Generated_Code/
 # because we have git ;-)
 _UpgradeReport_Files/
 Backup*/
+!/extracters/backup/
 UpgradeLog*.XML
 UpgradeLog*.htm
 
