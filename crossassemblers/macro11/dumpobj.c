@@ -44,6 +44,7 @@ DAMAGE.
 #include "rad50.h"
 
 #include "util.h"
+#include "../asm_io.h"
 
 #define WORD(cp) ((*(cp) & 0xff) + ((*((cp)+1) & 0xff) << 8))
 
@@ -75,20 +76,24 @@ void           *memcheck(
 char           *readrec(
     FILE *fp,
     int *len,
-    int rt11)
+    int rt11,
+    int *failed)
 {
     int             c,
                     i;
     int             chksum;
     char           *buf;
 
+    *failed = 1;
     chksum = 0;
 
     if (rt11) {
         while (c = fgetc(fp), c != EOF && c == 0) ;
 
-        if (c == EOF)
+        if (c == EOF) {
+            *failed = ferror(fp) != 0;
             return NULL;
+        }
 
         if (c != 1) {
             fprintf(stderr, "Improperly formatted OBJ file (1)\n");
@@ -110,6 +115,8 @@ char           *readrec(
     if (c == EOF) {
         if (rt11) {
             fprintf(stderr, "Improperly formatted OBJ file (3)\n");
+        } else {
+            *failed = ferror(fp) != 0;
         }
         return NULL;
     }
@@ -131,7 +138,7 @@ char           *readrec(
         *len -= 4;                     /* Subtract header and length bytes from length */
     }
 
-    if (*len < 0) {
+    if (*len < 2) {
         fprintf(stderr, "Improperly formatted OBJ file (5)\n");
         return NULL;
     }
@@ -154,7 +161,6 @@ char           *readrec(
 
     if (rt11) {
         c = fgetc(fp);
-        c &= 0xff;
         chksum &= 0xff;
 
         if (c != chksum) {
@@ -175,6 +181,7 @@ char           *readrec(
         }
     }
 
+    *failed = 0;
     return buf;
 }
 
@@ -735,17 +742,15 @@ int main(
         fprintf(stderr, "Unable to open %s\n", infile);
         return EXIT_FAILURE;
     }
-    if (outfile != 0) {
-        bin = fopen(outfile, "wb");
-        if (bin == NULL) {
-            fprintf(stderr, "Unable to open %s\n", outfile);
-            return EXIT_FAILURE;
-        }
+    if (outfile) {
+        const char *outputs[] = {outfile};
+        asm_check_input(infile, outputs, 1);
+        bin = asm_begin_object(outfile);
     }
 
     char           *cp;
-
-    while ((cp = readrec(fp, &len, rt11)) != NULL) {
+    int failed;
+    while ((cp = readrec(fp, &len, rt11, &failed)) != NULL) {
         switch (cp[0] & 0xff) {
         case 1:
             got_gsd(cp, len);
@@ -781,11 +786,11 @@ int main(
 
     if (bin) {
         dump_bin(xferad, NULL, 0);
-        fclose(bin);
         if (badbin)
-            fprintf(stderr, "Probable errors in binary file\n");
+            fprintf(stderr, "Relocation needs a linker; cannot produce an absolute load file\n");
+        failed = asm_end_object(failed || badbin);
     }
 
     fclose(fp);
-    return EXIT_SUCCESS;
+    return failed ? EXIT_FAILURE : EXIT_SUCCESS;
 }

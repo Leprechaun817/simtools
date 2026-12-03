@@ -30,6 +30,7 @@ FILE           *lstfile = NULL;
 
 int             list_pass_0 = 0;/* Also list what happens during the first pass */
 
+unsigned        diagnostics = 0;
 static int      errline = 0;    /* Set if current line has an error */
 
 /* maybe_list returns TRUE if listing may happen for this line. */
@@ -177,6 +178,7 @@ void report(
     if (!pass && list_pass_0 < 2)
         return;                        /* Don't report now. */
 
+    ++diagnostics;
     errline = 1;
     
     if (str) {

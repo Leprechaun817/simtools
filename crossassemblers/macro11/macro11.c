@@ -39,6 +39,7 @@ DAMAGE.
 #include <ctype.h>
 #include <assert.h>
 
+#include "../asm_io.h"
 #include "macro11.h"
 
 #include "util.h"
@@ -53,6 +54,8 @@ DAMAGE.
 /* enable_tf is called by command argument parsing to enable and
    disable named options. */
 
+static int opt_enabl_gbl = 1;
+
 static void enable_tf(
     char *opt,
     int tf)
@@ -60,7 +63,7 @@ static void enable_tf(
     if (strcmp(opt, "AMA") == 0)
         opt_enabl_ama = tf;
     else if (strcmp(opt, "GBL") == 0)
-        enabl_gbl = tf;         /* Unused in pass 2 */
+        opt_enabl_gbl = tf;
     else if (strcmp(opt, "ME") == 0)
         list_me = tf;
     else if (strcmp(opt, "BEX") == 0)
@@ -202,14 +205,14 @@ void prepare_pass(int this_pass, STACK *stack, int nr_files, char **fnames)
     enabl_lcm = 0;
     enabl_lsb = 0;
     enabl_ama = opt_enabl_ama;
-    enabl_gbl = 1;
+    enabl_gbl = opt_enabl_gbl;
 }
 
 int main(
     int argc,
     char *argv[])
 {
-    char           *fnames[32];
+    char          **fnames = memcheck(calloc((size_t)argc, sizeof(*fnames)));
     int             nr_files = 0;
     FILE           *obj = NULL;
     TEXT_RLD        tr;
@@ -260,6 +263,7 @@ int main(
                 }
                 arg++;
                 int allow_olb = strcmp(argv[argc-1], "-x") == 0;
+                if (nr_mlbs >= MAX_MLBS) usage("Too many macro libraries\n");
                 mlbs[nr_mlbs] = mlb_open(argv[arg], allow_olb);
                 if (mlbs[nr_mlbs] == NULL) {
                     fprintf(stderr, "Unable to register macro library %s\n", argv[arg]);
@@ -305,10 +309,7 @@ int main(
                     usage("-l must be followed by the listing file name (- for standard output)\n");
                 }
                 lstname = argv[++arg];
-                if (strcmp(lstname, "-") == 0)
-                    lstfile = stdout;
-                else
-                    lstfile = fopen(lstname, "w");
+
             } else if (!strcasecmp(cp, "x")) {
                 /* The -x option invokes macro11 to expand the
                    contents of the registered macro libraries (see -m)
@@ -358,11 +359,23 @@ int main(
             fnames[nr_files++] = argv[arg];
         }
 
-    if (objname) {
-        obj = fopen(objname, "wb");
-        if (obj == NULL)
-            return EXIT_FAILURE;
+    const char *listpath = lstname && strcmp(lstname, "-") ? lstname : NULL;
+    const char *outputs[] = {objname, listpath};
+    for (i = 0; i < nr_files; ++i)
+        asm_check_input(fnames[i], outputs, 2);
+    for (i = 0; i < nr_mlbs; ++i)
+        asm_check_input(mlbs[i]->name, outputs, 2);
+    if (listpath) {
+        if (objname) {
+            /* Create an absent listing without truncating an existing alias. */
+            asm_close(asm_open(listpath, "a"), listpath);
+            asm_check_input(listpath, &outputs[0], 1);
+        }
+        lstfile = asm_open(listpath, "w");
+    } else if (lstname) {
+        lstfile = stdout;
     }
+    if (objname) obj = asm_begin_object(objname);
 
     add_symbols(&blank_section);
     module_name = memcheck(strdup(".MAIN."));
@@ -407,8 +420,6 @@ int main(
 
     write_endmod(obj);
 
-    if (obj != NULL)
-        fclose(obj);
 
     if (errcount > 0)
         fprintf(stderr, "%d Errors\n", errcount);
@@ -419,7 +430,10 @@ int main(
     }
 
     if (lstfile && strcmp(lstname, "-") != 0)
-        fclose(lstfile);
+        asm_close(lstfile, lstname);
 
+    free(fnames);
+    /* A completed assembly can include diagnostic object records. */
+    if (obj && asm_end_object(0)) return EXIT_FAILURE;
     return errcount > 0 ? EXIT_FAILURE : EXIT_SUCCESS;
 }

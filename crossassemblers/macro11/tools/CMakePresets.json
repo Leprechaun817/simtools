@@ -1,0 +1,20 @@
+{
+  "version": 4,
+  "include": ["../../../converters/support/ConverterPresets.json"],
+  "configurePresets": [{
+    "name": "winlibs-x64",
+    "inherits": "winlibs-converter",
+    "binaryDir": "${sourceDir}/../../../bld/winlibs-x64/varrec",
+    "cacheVariables": {
+      "CMAKE_INSTALL_PREFIX": "${sourceDir}/../../../bld/install/winlibs-x64"
+    }
+  }],
+  "buildPresets": [{
+    "name": "winlibs-x64", "configurePreset": "winlibs-x64", "jobs": 1
+  }],
+  "testPresets": [{
+    "name": "winlibs-x64", "configurePreset": "winlibs-x64",
+    "output": {"outputOnFailure": true},
+    "execution": {"jobs": 1, "noTestsAction": "error"}
+  }]
+}

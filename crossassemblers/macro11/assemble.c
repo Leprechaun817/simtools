@@ -660,6 +660,18 @@ do_mcalled_macro:
                         name = defext (name, "MLB");
                         my_searchenv(name, "MCALL", hitfile, sizeof(hitfile));
 
+                        /* The same .LIBRARY is encountered on both passes. */
+                        for (int lib = 0; lib < nr_mlbs; ++lib) {
+                            if (!strcmp(mlbs[lib]->name, hitfile)) {
+                                free(name);
+                                return CHECK_EOL;
+                            }
+                        }
+                        if (nr_mlbs >= MAX_MLBS) {
+                            report(stack->top, "Too many macro libraries\n");
+                            free(name);
+                            return 0;
+                        }
                         if (hitfile[0]) {
                             mlbs[nr_mlbs] = mlb_open(hitfile, 0);
                             if (mlbs[nr_mlbs] == NULL) {
@@ -710,7 +722,7 @@ do_mcalled_macro:
                             }
 
                             /* Do the actual macro library search */
-                            if (!do_mcall (label, stack))
+                            if (!do_mcall(label, stack))
                                 report(stack->top, "MACRO %s not found\n", label);
 
                             free(label);
@@ -1868,10 +1880,13 @@ int assemble_stack(
     int             res;
     int             errcount = 0;
 
-    while ((res = assemble(stack, tr)) >= 0) {
+    for (;;) {
+        unsigned before = diagnostics;
+        res = assemble(stack, tr);
+        if (res < 0) break;
         list_flush();
-        if (res == 0)
-            errcount++;                   /* Count an error */
+        if (res == 0 || diagnostics != before)
+            errcount++;                   /* Count each failed statement once. */
     }
 
     return errcount;

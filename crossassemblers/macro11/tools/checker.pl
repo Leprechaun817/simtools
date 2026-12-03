@@ -6,95 +6,79 @@
 # Uses the dumpobj tool to parse the object files.
 #
 use strict;
-#use Data::Dumper;
+use warnings;
+use File::Basename qw(basename dirname);
+use File::Spec;
+use FindBin qw($RealBin);
+use IO::Handle ();
 
-my %symtab;
+my (%definitions, %references);
+my $dumpobj;
 
-# Symbols are stored in the symbol table.
-# They have 2 fields:
-# - a list of definitions (hopefully 1 entry long)
-# - a list of references
+sub fail {
+    print STDERR "checker.pl: ", @_, "\n";
+    exit 1;
+}
 
-sub read_object_file {
-    my $fn = shift;
+sub find_dumpobj {
+    my $name = $^O eq 'MSWin32' ? 'dumpobj.exe' : 'dumpobj';
+    my @dirs = ($RealBin);
+    push @dirs, dirname($RealBin) if lc(basename($RealBin)) eq 'tools';
+    my @path = File::Spec->path();
+    # Win32 File::Spec prepends "." even when it is absent from PATH.
+    shift @path if $^O eq 'MSWin32' && @path && $path[0] eq '.';
+    for my $dir (@dirs, @path) {
+        my $candidate = File::Spec->catfile($dir, $name);
+        return File::Spec->rel2abs($candidate) if -f $candidate && -x _;
+    }
+    fail("cannot find $name for object input");
+}
 
-    if ($fn =~ /\.def$/i) {
-	open OBJ, "<", $fn;
+for my $file (@ARGV) {
+    my $is_def = $file =~ /\.def\z/i;
+    my $input;
+    if ($is_def) {
+        open $input, '<', $file or fail("cannot open $file: $!");
     } else {
-	open OBJ, "dumpobj '".$fn."' |";
+        $dumpobj ||= find_dumpobj();
+        # dumpobj treats a leading "-" as a switch. Keep the original name
+        # for the report and pass an absolute path as one literal argument.
+        open $input, '-|', $dumpobj, File::Spec->rel2abs($file)
+            or fail("cannot start $dumpobj for $file: $!");
     }
 
-    my $gsd = 0;
-    my $line = <OBJ>;
-
-    while (defined $line) {
-	# print $line;
-	if ($line =~ /^GSD:/) {
-	    $gsd = 1;
-	    # print "gsd = 1\n";
-	} elsif ($line =~ /^ENDGSD/) {
-	    $gsd = 0;
-	    # print "gsd = 0\n";
-	} elsif ($gsd) {
-	    #print $line;
-	    #  GLOBAL AT$CDT=0 REF ABS flags=100
-	    if ($line =~ /GLOBAL ([A-Z0-9.\$]*)=[0-9]* (.*)/) {
-		my $symbol = $1;
-		my $flags = $2;
-
-		#print "flags: $flags\n";
-		my $key = 'refs';
-		if ($flags =~ /\bDEF\b/) {
-		    $key = 'defs';
-		}
-
-		if (!defined $symtab{$symbol}) {
-		     $symtab{$symbol} = {
-			 'defs' => [],
-			 'refs' => []
-		     };
-		}
-
-		push @{$symtab{$symbol}->{$key}}, $fn;
-	    }
-	}
-	$line = <OBJ>;
+    my $in_gsd = 0;
+    while (my $line = <$input>) {
+        if ($line =~ /^GSD:/) {
+            $in_gsd = 1;
+        } elsif ($line =~ /^ENDGSD/) {
+            $in_gsd = 0;
+        } elsif ($in_gsd && $line =~ /^\s*GLOBAL[ \t]+([A-Z0-9.\$]+)[ \t]*=[0-9]*[ \t]+(.*)/) {
+            # dumpobj prints RAD50 names in a six-character field.
+            my ($symbol, $flags) = ($1, $2);
+            if ($flags =~ /\bDEF\b/) {
+                $definitions{$symbol} = 1;
+            } else {
+                push @{$references{$symbol}}, $file;
+            }
+        }
     }
-
-    close OBJ;
+    fail("cannot read $file: $!") if $input->error();
+    unless (close $input) {
+        my $status = $?;
+        if (!$is_def && $status > 0) {
+            my $reason = ($status & 127) ? "signal " . ($status & 127) : "exit " . ($status >> 8);
+            fail("dumpobj failed for $file ($reason)");
+        }
+        fail("cannot finish reading $file: $!");
+    }
 }
 
-# Read all object files
-
-foreach my $fn (@ARGV) {
-    read_object_file($fn);
-
-    # print Dumper(\%symtab);
-}
-
-# Check which symbols have no definition
-
+my @unresolved = sort grep { !$definitions{$_} } keys %references;
 print "Symbols with no definition:\n";
-my $undefs = 0;
-
-foreach my $key (sort keys %symtab) {
-    #print $key, " : ", Dumper($entry);
-    my $entry = %symtab{$key};
-
-    my @defs = @{$entry->{defs}};
-    #print (@defs), "\n";
-    #print scalar(@defs), "\n";
-
-    if (scalar(@defs) == 0) {
-	$undefs++;
-	print $key, ":";
-	for my $ref (@{$entry->{refs}}) {
-	    print " ", $ref;
-	}
-	print "\n";
-    }
+for my $symbol (@unresolved) {
+    print "$symbol: ", join(' ', @{$references{$symbol}}), "\n";
 }
-
-if ($undefs == 0) {
-    print "(none)\n";
-}
+print "(none)\n" unless @unresolved;
+close STDOUT or fail("cannot write report: $!");
+exit 0;

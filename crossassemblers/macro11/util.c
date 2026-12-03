@@ -211,11 +211,13 @@ static void my_searchenv2(
 
     if (
 #ifdef WIN32
-           strchr(name, ':') != NULL || /* Contain a drive spec? */
-           name[0] == '\\' ||          /* Start with absolute ref? */
+           (isalpha((unsigned char)name[0]) && name[1] == ':') ||
+           name[0] == '\\' ||
 #endif
-           name[0] == '/') {           /* Start with absolute ref? */
-        strncpy(hitfile, name, hitlen); /* Copy to target */
+           name[0] == '/') {
+        struct stat info;
+        if (strlen(name) < (size_t)hitlen && stat(name, &info) == 0)
+            strcpy(hitfile, name);
         return;
     }
 
@@ -241,11 +243,10 @@ static void my_searchenv2(
         if (concat[strlen(concat) - 1] != '/')
             strcat(concat, "/");
         strcat(concat, name);
-        if (!stat(concat, &info)) {
+        if (strlen(concat) < (size_t)hitlen && !stat(concat, &info)) {
             /* Copy the file name to hitfile.  Assure that it's really
                zero-delimited. */
-            strncpy(hitfile, concat, hitlen - 1);
-            hitfile[hitlen - 1] = 0;
+            strcpy(hitfile, concat);
 
             free(envcopy);
             free(concat);

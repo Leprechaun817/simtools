@@ -42,6 +42,7 @@ DAMAGE.
 #include "rad50.h"
 #include "stream2.h"
 #include "mlb.h"
+#include "../asm_io.h"
 #include "util.h"
 
 #define MLBDEBUG_OPEN           0
@@ -396,9 +397,12 @@ void mlb_rt11_extract(
 
         buf = mlb_entry(mlb, mlb->directory[i].label);
         sprintf(name, "%s.MAC", mlb->directory[i].label);
-        fp = fopen(name, "w");
-        fwrite(buf->buffer, 1, buf->length, fp);
-        fclose(fp);
+        const char *outputs[] = {name};
+        asm_check_input(mlb->name, outputs, 1);
+        fp = asm_open(name, "w");
+        /* The in-memory RT-11 entry includes a terminating NUL. */
+        fwrite(buf->buffer, 1, buf->length - 1, fp);
+        asm_close(fp, name);
         buffer_free(buf);
     }
 }

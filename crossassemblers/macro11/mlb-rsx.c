@@ -154,6 +154,7 @@ DAMAGE.
 #include "rad50.h"
 #include "stream2.h"
 #include "mlb.h"
+#include "../asm_io.h"
 #include "util.h"
 
 #define MLBDEBUG_OPEN           0
@@ -572,10 +573,12 @@ void mlb_rsx_extract(
         if (buf != NULL) {
             char *suffix = mlb->is_objlib ? "OBJ" : "MAC";
             sprintf(name, "%s.%s", mlb->directory[i].label, suffix);
-            fp = fopen(name, "w");
+            const char *outputs[] = {name};
+            asm_check_input(mlb->name, outputs, 1);
+            fp = asm_open(name, mlb->is_objlib ? "wb" : "w");
             int length = buf->length;
             fwrite(buf->buffer, 1, length, fp);
-            fclose(fp);
+            asm_close(fp, name);
             buffer_free(buf);
         }
     }

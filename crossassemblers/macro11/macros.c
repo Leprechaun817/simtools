@@ -644,14 +644,13 @@ int do_mcall (char *label, STACK *stack)
         macstr = new_buffer_stream(macbuf, label);
         buffer_free(macbuf);
     } else {
-        char *bufend = &macfile[sizeof(macfile)],
-                       *end;
-        end = stpncpy(macfile, label, sizeof(macfile) - 5);
-        if (end >= bufend - 5) {
+        size_t length = strlen(label);
+        if (length >= sizeof(macfile) - 5) {
             report(stack->top, ".MCALL: name too long: '%s'\n", label);
             return 0;
         }
-        stpncpy(end, ".MAC", bufend - end);
+        memcpy(macfile, label, length);
+        memcpy(macfile + length, ".MAC", sizeof(".MAC"));
         my_searchenv(macfile, "MCALL", hitfile, sizeof(hitfile));
         if (hitfile[0])
             macstr = new_file_stream(hitfile);

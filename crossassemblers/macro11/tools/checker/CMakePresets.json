@@ -1,0 +1,21 @@
+{
+  "version": 4,
+  "configurePresets": [{
+    "name": "windows-perl", "generator": "Ninja",
+    "binaryDir": "${sourceDir}/../../../../bld/winlibs-x64/checker",
+    "condition": {"type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows"},
+    "cacheVariables": {
+      "PERL_EXECUTABLE": "C:/StrawberryPerl64/perl/bin/perl.exe",
+      "Python3_EXECUTABLE": "C:/Program Files/Python315/python.exe",
+      "CMAKE_MAKE_PROGRAM": "C:/gcc-winlibs-x86_64/bin/ninja.exe",
+      "CMAKE_INSTALL_PREFIX": "${sourceDir}/../../../../bld/install/winlibs-x64",
+      "BUILD_TESTING": true
+    }
+  }],
+  "buildPresets": [{"name": "windows-perl", "configurePreset": "windows-perl", "jobs": 1}],
+  "testPresets": [{
+    "name": "windows-perl", "configurePreset": "windows-perl",
+    "output": {"outputOnFailure": true},
+    "execution": {"jobs": 1, "noTestsAction": "error"}
+  }]
+}

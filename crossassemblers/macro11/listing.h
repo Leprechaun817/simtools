@@ -32,6 +32,7 @@ extern int      list_level;     /* Listing control level.  .LIST
                                    increments; .NLIST decrements */
 
 extern FILE    *lstfile;
+extern unsigned diagnostics;   /* Number of messages emitted by report(). */
 
 extern int      list_pass_0;    /* Also list what happens during the first pass */
 

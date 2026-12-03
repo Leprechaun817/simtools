@@ -15,15 +15,18 @@ MACRO11_SRCS = macro11.c \
 	extree.c listing.c macros.c parse.c rept_irpc.c symbols.c \
 	mlb2.c mlb-rsx.c mlb-rt11.c object.c stream2.c util.c rad50.c
 
-MACRO11_OBJS = $(MACRO11_SRCS:.c=.o)
+MACRO11_OBJS = $(MACRO11_SRCS:.c=.o) asm_io.o
 
 DUMPOBJ_SRCS = dumpobj.c rad50.c
 
-DUMPOBJ_OBJS = $(DUMPOBJ_SRCS:.c=.o)
+DUMPOBJ_OBJS = $(DUMPOBJ_SRCS:.c=.o) asm_io.o
 
 ALL_SRCS = $(MACRO11_SRCS) $(DUMPOBJ_SRCS)
 
 all: macro11 dumpobj
+
+asm_io.o: ../asm_io.c ../asm_io.h ../../converters/cosy/cosy_output.h
+	$(CC) $(CFLAGS) -c -o $@ $<
 
 tags: macro11 dumpobj
 	ctags *.c *.h
