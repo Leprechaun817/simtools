@@ -24,53 +24,34 @@
    in this Software without prior written authorization from Robert M Supnik.
 */
 
-#include <stddef.h>
+#include "../support/tape_convert.h"
 #include <stdlib.h>
-#include <stdio.h>
 #include <string.h>
-#define BLKSIZ 512
-int main (int argc, char *argv[])
+
+static int write_blocks(const char *name, FILE *in, FILE *out, size_t unused)
 {
-int i, k;
-unsigned char buf[BLKSIZ];
-unsigned char tef[4] = { 0, 0, 0, 0 };
-unsigned char twc[4] = { 0, 2, 0, 0 };
-char *ppos, oname[256];
-FILE *ifile, *ofile;
+    unsigned char buffer[512];
+    size_t count;
+    (void)unused;
+    printf("Processing file %s\n", name);
+    while ((count = fread(buffer, 1, sizeof buffer, in)) != 0) {
+        if (count < sizeof buffer) {
+            if (ferror(in))
+                return 0;
+            printf("Short block, size = %u\n", (unsigned)count);
+            memset(buffer + count, 0, sizeof buffer - count);
+        }
+        if (!tape_put_record(out, buffer, sizeof buffer, 0))
+            return 0;
+    }
+    return !ferror(in) && tape_put_word(out, 0, 4) && tape_put_word(out, 0, 4);
+}
 
-if ((argc < 2) || (argv[0] == NULL)) {
-	printf ("Usage is: verb file [file...]\n");
-	exit (0);  }
-
-for (i = 1; i < argc; i++) {
-	strcpy (oname, argv[i]);
-        if (ppos = strrchr (oname, '.')) strcpy (ppos, ".tap");
-        else strcat (oname, ".tap");
-	ifile = fopen (argv[i], "rb");
-	if (ifile == NULL) {
-	    printf ("Error opening file: %s\n", argv[i]);
-	    exit (0);  }
-	ofile = fopen (oname, "wb");
-	if (ofile == NULL) {
-	    printf ("Error opening file: %s\n", oname);
-	    exit (0);  }
-
-	printf ("Processing file %s\n", argv[i]);
-	for (;;) {
-	    k = fread (buf, sizeof (char), BLKSIZ, ifile);
-	    if (k == 0) break;
-	    if (k != BLKSIZ) {
-	 	printf ("Short block, size = %d\n", k);
-		for ( ; k < BLKSIZ; k++) buf[k] = 0;  }
-	    fwrite (twc, sizeof (char), 4, ofile);
-	    fwrite (buf, sizeof (char), BLKSIZ, ofile);
-	    fwrite (twc, sizeof (char), 4, ofile);
-	    }
-	fwrite (tef, sizeof (char), 4, ofile);
-	fwrite (tef, sizeof (char), 4, ofile);
-	fclose (ifile);
-	fclose (ofile);
-	}
-
-return 0;
+int main(int argc, char **argv)
+{
+    if (argc < 2) {
+        fprintf(stderr, "Usage: tp512cvt file [file ...]\n");
+        return EXIT_FAILURE;
+    }
+    return convert_tape_files(argc - 1, argv + 1, ".tap", 0, 0, write_blocks);
 }
