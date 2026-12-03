@@ -25,275 +25,163 @@
 
 */
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <unistd.h>
 #include <string.h>
 #include "tapeio.h"
+#include "../../converters/support/tape_extract.h"
 
-#define MINRECLEN           1
-#define MAXRECLEN       65536
-#define DEFRECLEN       10240
-
-int reclen = DEFRECLEN, seqno = 1;
-int create = 0, append = 0, extract = 0;
-
-char record[MAXRCLNT];
-
-/*++
- *      usage
- *
- *  Display a usage message on stderr and exit.
- *
- * Inputs:
- *
- *      None
- *
- * Outputs:
- *
- *      None
- *
- * Returns:
- *
- *      None
- *
- --*/
-void usage(void)
+static int usage(void)
 {
-  fprintf(stderr, "Usage: rawtap -cae container [-r len] [...]\n\n");
-  fprintf(stderr,
-          "   Create new container and append file(s):\n");
-  fprintf(stderr,
-          "     rawtap -c container [-r len] file ...\n\n");
-  fprintf(stderr,
-          "   Append file(s) to an existing container:\n");
-  fprintf(stderr,
-          "     rawtap -a container [-r len] file ...\n\n");
-  fprintf(stderr,
-          "   Extract files from container(s):\n");
-  fprintf(stderr,
-          "     rawtap -e container ...\n");
-  fprintf(stderr,
-          "       - Extracted files will be name 00001.dat, 00002.dat etc\n\n");
-  fprintf(stderr,
-          "\nSwitches:\n\n");
-  fprintf(stderr,
-          "-r len     - Specify max tape record size (%u <= len <= %u)\n",
-          MINRECLEN, MAXRECLEN);
-  fprintf(stderr,
-          "             The record size applies to all following files and\n");
-  fprintf(stderr,
-          "             there may be several \"-r nnn\" present on the command line.\n");
-  fprintf(stderr,
-          "             The default record size is 10240 bytes.\n\n");
-  exit(1);
+    fputs("Usage: rawtap -c|-a container [-r len] file ...\n"
+          "       rawtap -e container ...\n"
+          "Record sizes are 1..65536 (default 10240). Extracts 00001.dat, 00002.dat, ...\n",
+          stderr);
+    return 1;
 }
-
-/*++
- *      main
- *
- *  Entry point for the rawtap program.
- *
- * Inputs:
- *
- *      argc            - # of supplied arguments
- *      argv            - array of argument strings
- *
- * Outputs:
- *
- *      None
- *
- * Returns:
- *
- *      Exit status for rawtap
- *
- --*/
-int main(
-  int argc,
-  char *argv[]
-)
+
+static int open_status(int status, const char *name)
 {
-  int readError = 0, writeError = 0;
-  char *s, filename[16], bot;
-  FILE *file;
-  unsigned int status;
+    if (status == TIO_SUCCESS || status == TIO_ERROR)
+        return 0;
+    fprintf(stderr, "%s: %s\n", name, status == TIO_CORRUPT ? "invalid or unsupported SIMH tape"
+            : status == TIO_IOERROR ? "tape I/O error" : "cannot open or create tape");
+    return status == TIO_CORRUPT ? 2 : status == TIO_IOERROR ? 5 : 3;
+}
 
-  if ((argc < 2) || (argv[0] == NULL))
-    usage();
-
-  argc--, argv++;
-
-  s = argv[0];
-  if ((s != NULL) && (*s++ == '-')) {
-    ++argv, --argc;
-
-    switch (*s) {
-      case 'c':
-        create = 1;
-        break;
-
-      case 'a':
-        append = 1;
-        break;
-
-      case 'e':
-        extract = 1;
-        break;
-
-      default:
-        fprintf(stderr, "Bad option: %c\n", *s);
-        usage();
-    }
-  }
-
-  if (create != 0) {
-    /*
-     * Create a new container file and append 0 or more files to the tape.
-     */
-    if (argc <= 1)
-      usage();
-
-    switch (OpenTapeForWrite(argv[0])) {
-      case TIO_SUCCESS:
-    appendFiles:
-        argc--, argv++;
-
-        while (argc >= 1) {
-          if (strcmp(argv[0], "-r") == 0) {
-            argc--, argv++;
-
-            if (argc >= 1) {
-              reclen = strtol(argv[0], NULL, 10);
-              if (reclen < MINRECLEN)
-                reclen = MINRECLEN;
-              if (reclen > MAXRECLEN)
-                reclen = MAXRECLEN;
-              argc--, argv++;
-            }
+static int write_inputs(FILE *tape, int argc, char **argv, int separator)
+{
+    unsigned char data[MAXRCLNT];
+    unsigned size = 10240;
+    int files = 0;
+    for (int i = 0; i < argc; i++) {
+        size_t n;
+        FILE *input;
+        if (!strcmp(argv[i], "-r")) {
+            char *end;
+            long value;
+            if (++i == argc)
+                return usage();
+            value = strtol(argv[i], &end, 10);
+            if (end == argv[i] || *end)
+                return usage();
+            /* Original rawtap clamps numeric requests to the supported range. */
+            size = value < 1 ? 1 : value > MAXRCLNT ? MAXRCLNT : (unsigned)value;
             continue;
-          }
-          if ((file = fopen(argv[0], "r")) != NULL) {
-            size_t datalen;
-            
-            while ((datalen = fread(record, sizeof(char), reclen, file)) != 0) {
-              if (ferror(file)) {
-                readError++;
-                break;
-              }
-              if (WriteTapeRecord(record, datalen) != 0) {
-                writeError++;
-                break;
-              }
-            }
-            fclose(file);
-            if ((WriteTapeMark(0) != 0) || (WriteTapeMark(1) != 0))
-              writeError++;
-          } else {
-            writeError++;
-            break;
-          }
-          argc--, argv++;
         }
-        CloseTape();
-        break;
-
-      case TIO_IOERROR:
-        fprintf(stderr, "Error writing to container file %s\n", argv[0]);
-        exit(5);
-
-      case TIO_CREATEFAIL:
-        fprintf(stderr, "Failed to create container file - %s\n", argv[0]);
-        exit(3);
+        input = fopen(argv[i], "rb");
+        if (!input) {
+            perror(argv[i]);
+            return 4;
+        }
+        files++;
+        if (!tape) {
+            fclose(input);
+            continue;  /* preflight syntax and input accessibility */
+        }
+        if (TapeSameFile(input, tape) != 0) {
+            fprintf(stderr, "%s: input must be distinct from the tape\n", argv[i]);
+            fclose(input);
+            return 4;
+        }
+        int failed = separator && WriteTapeMark(tape, 0);
+        separator = 0;
+        while (!failed && (n = fread(data, 1, size, input)) != 0)
+            failed = WriteTapeRecord(tape, data, (uint32)n);
+        if (ferror(input))
+            failed = 1;
+        if (fclose(input) || failed || WriteTapeMark(tape, 0) || WriteTapeMark(tape, 1)) {
+            fprintf(stderr, "%s: tape transfer failed\n", argv[i]);
+            return 4;
+        }
     }
-  } else if (append != 0) {
-    /*
-     * Open an existing container file and append 0 or more files to the tape.
-     */
-    if (argc <= 1)
-      usage();
+    return files ? 0 : usage();
+}
 
-    switch (OpenTapeForAppend(argv[0])) {
-      case TIO_SUCCESS:
-      case TIO_ERROR:
-        goto appendFiles;
-
-      case TIO_CORRUPT:
-        fprintf(stderr, "%s is not a SIMH .tap container file\n", argv[0]);
-        exit(2);
-
-      case TIO_OPENFAIL:
-        fprintf(stderr, "%s open failed\n", argv[0]);
-        exit(3);
-    }
-  } else if (extract != 0) {
-    /*
-     * Extract files from one or more container files.
-     */
-    if (argc == 0)
-      usage();
-
-    while (argc >= 1) {
-      bot = 1;
-
-      switch (OpenTapeForRead(argv[0])) {
-        case TIO_SUCCESS:
-        case TIO_ERROR:
-          /*
-           * Extract files from the container file.
-           */
-          do {
-            switch (status = ReadTapeRecord(record, sizeof(record))) {
-              case ST_EOM:
+static int extract_tape(const char *name, unsigned *sequence, int input_count, char **input_names)
+{
+    unsigned char data[MAXRCLNT];
+    int status, flagged = 0, previous_mark = 0;
+    FILE *tape, *output = NULL;
+    status = open_status(OpenTapeForRead(&tape, name), name);
+    if (status)
+        return status;
+    for (;;) {
+        uint32 type = ReadTapeRecord(tape, data, sizeof data);
+        if (type == ST_IOERR) {
+            status = 4;
+            break;
+        }
+        if (type == ST_EOM || (previous_mark && type == ST_TM))
+            break;
+        previous_mark = type == ST_TM;
+        if (previous_mark) {
+            if (output && fclose(output))
+                status = 4;
+            output = NULL;
+            if (status)
                 break;
-
-              case ST_TM:
-                /* Ignore tape mark at the beginning pf a container */
-                if (!bot) {
-                  /* Second tape mark in a row - treat as end of medium */
-                  status = ST_EOM;
-                }
-                break;
-
-              default:
-                if ((status & ST_ERROR) == 0) {
-                  sprintf(filename, "%05u.dat", seqno++);
-                  if ((file = fopen(filename, "w")) != NULL) {
-                    while ((status != ST_EOM) && (status != ST_TM)) {
-                      size_t length = status & ST_LENGTH;
-
-                      if ((status & ST_ERROR) != 0)
-                        readError++;
-
-                      if (fwrite(record, sizeof(char), length, file) != length)
-                        writeError++;
-
-                      status = ReadTapeRecord(record, sizeof(record));
-                    }
-                  } else writeError++;
-                }
+            continue;
+        }
+        if (type & ST_ERROR)
+            flagged = 1;
+        if (!output) {
+            char filename[32];
+            snprintf(filename, sizeof filename, "%05u.dat", (*sequence)++);
+            output = open_extracted(tape, filename, input_count, input_names);
+            if (!output) {
+                perror(filename);
+                status = 4;
                 break;
             }
-            bot = 0;
-          } while (status != ST_EOM);
-          CloseTape();
-          break;
-
-        case TIO_CORRUPT:
-          fprintf(stderr, "%s is not a SIMH .tap container file\n", argv[0]);
-          exit(2);
-
-        case TIO_OPENFAIL:
-          fprintf(stderr, "%s open failed\n", argv[0]);
-          exit(3);
-      }
-      argc--, argv++;
+        }
+        if (fwrite(data, 1, type & ST_LENGTH, output) != (type & ST_LENGTH)) {
+            status = 4;
+            break;
+        }
     }
-  }
+    if (output && fclose(output))
+        status = 4;
+    if (fclose(tape))
+        status = 4;
+    if (flagged)
+        fprintf(stderr, "%s: extracted data includes error-flagged tape records\n", name);
+    if (status)
+        fprintf(stderr, "%s: extraction failed\n", name);
+    return flagged ? 4 : status;
+}
 
-  if ((readError != 0) || (writeError != 0)) {
-    fprintf(stderr, "Read Errors: %d, Write Errors: %d\n",
-            readError, writeError);
-    return 4;
-  }
-  return 0;
+int main(int argc, char **argv)
+{
+    FILE *tape;
+    int status, separator = 0;
+    if (argc >= 3 && !strcmp(argv[1], "-e")) {
+        unsigned sequence = 1;
+        int result = 0;
+        for (int i = 2; i < argc; i++) {
+            status = extract_tape(argv[i], &sequence, argc - 2, argv + 2);
+            if (status == 4)
+                result = 4;
+            else if (status)
+                return status;
+        }
+        return result;
+    }
+    if (argc < 4 || (strcmp(argv[1], "-a") && strcmp(argv[1], "-c")))
+        return usage();
+    status = write_inputs(NULL, argc - 3, argv + 3, 0);
+    if (status)
+        return status;
+    status = !strcmp(argv[1], "-a") ? OpenTapeForAppend(&tape, argv[2], &separator)
+                                     : OpenTapeForWrite(&tape, argv[2]);
+    status = open_status(status, argv[2]);
+    if (status)
+        return status;
+    status = write_inputs(tape, argc - 3, argv + 3, separator);
+    if (fclose(tape)) {
+        perror(argv[2]);
+        return 4;
+    }
+    return status;
 }

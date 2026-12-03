@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.23)
+project(rawtap LANGUAGES C)
+include(../../converters/support/Converter.cmake)
+target_sources(rawtap PRIVATE tapeio.c)
+install(FILES rawtap.txt DESTINATION share/doc/rawtap)
