@@ -33,7 +33,7 @@ stripped.  Two switches may be included in the argument list; they
 take effect when seen, so typically you will want them at the start of
 the argument list:
 
--q: don't print any messages
+-q: suppress routine messages (the prompt and CRC warnings remain visible)
 -f: if a trailer is found, strip it without asking
 
 By default, messages are printed as to whether a trailer is seen or
@@ -89,4 +89,9 @@ if __name__ == "__main__":
         if fn == "-f":
             force = True
             continue
-        zap (fn)
+        try:
+            zap (fn)
+        except EOFError:
+            sys.exit ("zap.py: {}: no answer received, trailer not stripped".format (fn))
+        except OSError as exc:
+            sys.exit ("zap.py: {}: {}".format (fn, exc.strerror or exc))

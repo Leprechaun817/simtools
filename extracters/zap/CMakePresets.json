@@ -1,0 +1,20 @@
+{
+  "version": 3,
+  "configurePresets": [{
+    "name": "windows-python",
+    "displayName": "zap.py with installed Windows Python",
+    "generator": "Ninja",
+    "binaryDir": "${sourceDir}/../../bld/winlibs-x64/zap",
+    "condition": {"type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows"},
+    "cacheVariables": {
+      "Python3_EXECUTABLE": "C:/Program Files/Python315/python.exe",
+      "CMAKE_MAKE_PROGRAM": "C:/gcc-winlibs-x86_64/bin/ninja.exe",
+      "CMAKE_INSTALL_PREFIX": "${sourceDir}/../../bld/install/winlibs-x64",
+      "ZAP_PDP11": "D:/GitHub/simh/PDP11/pdp11.exe",
+      "BUILD_TESTING": true
+    }
+  }],
+  "buildPresets": [{"name": "windows-python", "configurePreset": "windows-python", "jobs": 1}],
+  "testPresets": [{"name": "windows-python", "configurePreset": "windows-python",
+    "output": {"outputOnFailure": true}, "execution": {"jobs": 1, "noTestsAction": "error"}}]
+}
