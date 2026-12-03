@@ -26,636 +26,283 @@
 */
 
 #include <ctype.h>
+#include <inttypes.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
 #include "dos11.h"
 #include "tapeio.h"
-/*
- * Record buffer.
- */
-char record[MAXRCLNT];
+#include "../../converters/support/tape_extract.h"
 
-FILE *file = NULL;
+static const char rad50[] = " ABCDEFGHIJKLMNOPQRSTUVWXYZ$.%0123456789";
 
-int CRpending = 0;
-
-char rad50[] = " ABCDEFGHIJKLMNOPQRSTUVWXYZ$.%0123456789";
-
-/*
- * Table of days/month for both normal and leap years.
- */
-unsigned short mnth[12] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
-unsigned short mnthl[12] = { 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
-
-char *month[12] = {
-  "Jan", "Feb", "Mar", "Apr", "May", "Jun",
-  "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
-};
-
-/*++
- *      r50Asc
- *
- *  Convert 1 16-bit rad50 value into 3 ASCII characters.
- *
- * Inputs:
- *
- *      value           - rad50 value to be converted
- *      outbuf          - pointer to buffer to receive the characters
- *
- * Outputs:
- *
- *      None
- *
- * Returns:
- *
- *      None
- *
- --*/
-static void r50Asc(
-  uint16 value,
-  char *outbuf
-)
+static unsigned get_word(const unsigned char *p)
 {
-  outbuf[2] = rad50[value % 050];
-  value /= 050;
-  outbuf[1] = rad50[value % 050];
-  outbuf[0] = rad50[value / 050];
+    return p[0] | ((unsigned)p[1] << 8);
 }
-
-/*++
- *      r50AscNoSpace
- *
- *  Convert 1 16-bit value into up to 3 ASCII characters, spaces are dropped
- *  from the conversion.
- *
- * Inputs:
- *
- *      value           - rad50 value to be converted
- *      outbuf          - pointer to the buffer to receive the characters
- *
- * Outputs:
- *
- *      None
- *
- * Returns:
- *
- *      # of none space characters converted
- *
- --*/
-static int r50AscNoSpace(
-  uint16 value,
-  char *outbuf
-)
+
+static void put_word(unsigned char *p, unsigned value)
 {
-  int count = 0;
-  int value2 = value / 050;
-
-  /*
-   * The rad50 representation of ' ' is zero.
-   */
-  if ((value2 / 050) != 0)
-    outbuf[count++] = rad50[value2 / 050];
-  if ((value2 % 050) != 0)
-    outbuf[count++] = rad50[value2 % 050];
-  if ((value % 050) != 0)
-    outbuf[count++] = rad50[value % 050];
-
-  return count;
+    p[0] = (unsigned char)value;
+    p[1] = (unsigned char)(value >> 8);
 }
-
-/*++
- *      AscR50
- *
- *  Converts 3 characters into a single 16-bit rad50 value. If an input
- *  character is not in the rad50 character set it is converted to '%'.
- *
- * Inputs:
- *
- *      inbuf           - pointer to the buffer with the 3 characters
- *
- * Outputs:
- *
- *      None
- *
- * Returns:
- *
- *      rad50 value for the 3 characters
- *
- --*/
-static uint16 AscR50(
-  char *inbuf
-)
+
+static unsigned encode_three(const char chars[3])
 {
-  uint16 value;
-  char *ptr;
-
-  if ((ptr = strchr(rad50, toupper(*inbuf++))) == NULL)
-    ptr = strchr(rad50, '%');
-
-  value = (ptr - rad50) * 03100;
-
-  if ((ptr = strchr(rad50, toupper(*inbuf++))) == NULL)
-    ptr = strchr(rad50, '%');
-
-  value += (ptr - rad50) * 050;
-
-  if ((ptr = strchr(rad50, toupper(*inbuf))) == NULL)
-    ptr = strchr(rad50, '%');
-
-  value += ptr - rad50;
-
-  return value;
-}
-
-/*++
- *      dos11Date
- *
- *  Convert a DOS/BATCH-11 date value into an ASCII string.
- *
- * Inputs:
- *
- *      value           - DOS/BATCH-11 date value
- *      buf             - buffer to receive the string (requires 12 bytes)
- *
- * Outputs:
- *
- *      None
- *
- * Returns:
- *
- *      None
- *
- --*/
-static void dos11Date(
-  uint16 value,
-  char *buf
-)
-{
-  unsigned short year, doyr, leapyr;
-  unsigned short *table;
-
-  /*
-   * The DOS/BATCH-11 date format covers a range of 1970 - 2035.
-   */
-  year = 1970 + value / 1000;
-  doyr = value % 1000;
-  leapyr = ((year % 4) == 0) && (year != 2000);
-
-  table = leapyr ? mnthl : mnth;
-
-  /*
-   * Check for valid day of year.
-   */
-  if (doyr < (leapyr ? 366 : 365)) {
-    int i = 0;
-
-    while (doyr > table[i])
-      doyr -= table[i++];
-
-    sprintf(buf, "%2d-%s-%4d", doyr, month[i], year);
-  } else strcpy(buf, "xx-yyy-xxxx");
-}
-
-/*++
- *      initAscii
- *
- *  Initialize variables for ASCII mode transfers (translates CRLF -> LF).
- *
- * Inputs:
- *
- *      None
- *
- * Outputs:
- *
- *      None
- *
- * Returns:
- *
- *      None
- *
- --*/
-static void initAscii(void)
-{
-  CRpending = 0;
-}
-
-/*++
- *      xferAscii
- *
- *  Write data to the current output file while performing CRLF translation.
- *
- * Inputs:
- *
- *      ch              - the next character to be output to the file
- *
- * Outputs:
- *
- *      None
- *
- * Returns:
- *
- *      # of errors returned by fwrite
- *
- --*/
-static char cr = '\r';
-
-static int xferAscii(
-  char ch
-)
-{
-  int count = 0;
-
-  if (ch == '\r') {
-    if (CRpending != 0)
-      if (fwrite(&cr, sizeof(char), 1, file) != 1)
-        count++;
-    CRpending = 1;
-    return count;
-  }
-
-  if (CRpending != 0) {
-    CRpending = 0;
-    if (ch != '\n')
-      if (fwrite(&cr, sizeof(char), 1,  file) != 1)
-        count++;
-  }
-  if (fwrite(&ch, sizeof(ch), 1, file) != 1)
-    count++;
-
-  return count;
-}
-
-/*++
- *      flushAscii
- *
- *  Flush any pending CR to the output file
- *
- * Inputs:
- *
- *      None
- *
- * Outputs:
- *
- *      None
- *
- * Returns:
- *
- *      # of errors returned by fwrite (0 or 1)
- *
- --*/
-static int flushAscii(void)
-{
-  if (CRpending != 0)
-    if (fwrite(&cr, sizeof(char), 1, file) != 1)
-      return 1;
-
-  return 0;
-}
-
-/*++
- *      appendFile
- *
- *  Append a file to the current open tape.
- *
- * Inputs:
- *
- *      name            - pointer to the filename string to append
- *      ascii           - pointer to string containing extensions whose files
- *                        are to be appended in ASCII mode.
- *                          e.g. ".MAC:.BAT" or ".MAC.BAT"
- *      prog            - programmer number for the directory entry
- *      proj            - project number for the directory entry
- *      reclen          - record length to use on the 'tape'
- *      strict          - if 1, use strict DOS/BATCH-11 format file headers
- *                        i.e. dos11hdr1
- *
- * Outputs:
- *
- *      None
- *
- * Returns:
- *
- *       0 if file successfully appended,
- *       1 if failed to open the input file
- *      -1 if some data may have been written to the tape which is now corrupt
- *
- --*/
-int appendFile(
-  char *name,
-  char *ascii,
-  uint8 prog,
-  uint8 proj,
-  int reclen,
-  int strict
-)
-{
-  size_t hdrSz = strict ? sizeof(struct dos11hdr1) : sizeof(struct dos11hdr2);
-  struct dos11hdr2 hdr;
-  char *fname, *ext, *useAscii;
-  time_t now;
-  struct tm *tm;
-
-  memset(&hdr, 0, sizeof(hdr));
-
-  if ((file = fopen(name, "r")) != NULL) {
-    char filename[16], extension[8], exten[8];
-    int i, len;
-    size_t datalen;
-
-    /*
-     * We now need to convert the supplied filename into something that
-     * fits into the DOS/BATCH-11 file header structure(s).
-     */
-    if ((fname = strrchr(name, '/')) == NULL)
-      fname = name;
-
-    ext = strrchr(fname, '.');
-
-    /*
-     * Fill int the first 'n' bytes of the filename and extension with the
-     * remaining bytes set to ' '.
-     */
-    memset(&filename, ' ', sizeof(filename));
-    memset(&extension, ' ', sizeof(extension));
-    memset(&exten, 0, sizeof(exten));
-
-    if (ext != NULL)
-      len = ext - fname;
-    else len = strlen(fname);
-
-    if (len > (strict ? 6 : 9))
-      len = strict ? 6 : 9;
-
-    for (i = 0; i < len; i++)
-      filename[i] = toupper(fname[i]);
-
-    if (ext != NULL) {
-      len = strlen(&ext[1]);
-      if (len > 3)
-        len = 3;
-
-      for (i = 0; i < len + 1; i++) {
-        extension[i] = toupper(ext[i]);
-        exten[i] = toupper(ext[i]);
-      }
+    unsigned value = 0;
+    for (int i = 0; i < 3; i++) {
+        const char *digit = strchr(rad50, toupper((unsigned char)chars[i]));
+        value = value * 40 + (digit ? (unsigned)(digit - rad50) : 29);
     }
+    return value;
+}
 
-    /*
-     * Construct the directory entry
-     */
-    hdr.fname[0] = AscR50(&filename[0]);
-    hdr.fname[1] = AscR50(&filename[3]);
-    if (!strict)
-      hdr.fname3 = AscR50(&filename[6]);
-    if (ext != NULL)
-      hdr.ext = AscR50(&extension[1]);
-
-    hdr.proj = proj;
-    hdr.prog = prog;
-    hdr.prot = 0233;
-
-    now = time(NULL);
-    tm = localtime(&now);
-
-    hdr.date = ((tm->tm_year - 70) * 1000) + tm->tm_yday + 1;
-
-    useAscii = strstr(ascii, exten);
-
-    if (WriteTapeRecord(&hdr, hdrSz) == 0) {
-      initTapeBuffering(reclen);
-      while ((datalen = fread(record, sizeof(char), reclen, file)) != 0) {
-        if (ferror(file))
-          goto failed;
-
-        if (useAscii != NULL) {
-          size_t j;
-
-          for (j = 0; j < datalen; i++) {
-            if (record[j] == '\n')
-              if (writeTapeBuffering('\r') != 0)
-                goto failed;
-            if (writeTapeBuffering(record[j]) != 0)
-              goto failed;
-          }
-        } else {
-          if (WriteTapeRecord(record, datalen) != 0)
-            goto failed;
-        }
-      }
-      if (flushTapeBuffering() != 0)
-        goto failed;
-
-      if ((WriteTapeMark(0) == 0) && (WriteTapeMark(1) == 0)) {
-        fclose(file);
+static int decode_three(const unsigned char *bytes, char *out)
+{
+    unsigned word = get_word(bytes);
+    if (word >= 40 * 40 * 40)
         return 0;
-      }
+    for (int i = 2; i >= 0; i--) {
+        out[i] = rad50[word % 40];
+        word /= 40;
     }
-  failed:
-    fclose(file);
-    return -1;
-  }
-  return 1;
+    return 1;
 }
-
-/*++
- *      extractFiles
- *
- *  Extract files from the current open tape to the current working
- *  directory.
- *
- * Inputs:
- *
- *      ascii           - pointer to string containing extensions whose files
- *                        are to be extracted in ASCII mode.
- *                          e.g. ".MAC:.BAT" or ".MAC.BAT"
- *      ppn             - if non-zero, append proj, prog numbers to the name:
- *                              filename_prog_proj.ext
- *
- * Outputs:
- *
- *      None
- *
- * Returns:
- *
- *      None
- *
- --*/
-void extractFiles(
-  char *ascii,
-  int ppn
-)
+
+static int ascii_extension(const char *list, const char *ext)
 {
-  unsigned int status;
+    size_t length = strlen(ext);
+    while (*list && length) {
+        list += strspn(list, ".,:");
+        size_t n = strcspn(list, ".,:");
+        if (length == n) {
+            size_t i = 0;
+            while (i < n && toupper((unsigned char)list[i]) == toupper((unsigned char)ext[i]))
+                i++;
+            if (i == n)
+                return 1;
+        }
+        list += n;
+    }
+    return 0;
+}
 
-  do {
-    switch (status = ReadTapeRecord(record, sizeof(record))) {
-      case ST_EOM:
-        break;
+static void format_date(uint16 value, char *out, size_t size)
+{
+    static const char *const names[] = {"Jan","Feb","Mar","Apr","May","Jun",
+                                       "Jul","Aug","Sep","Oct","Nov","Dec"};
+    unsigned days[] = {31,28,31,30,31,30,31,31,30,31,30,31};
+    unsigned year = 1970 + value / 1000, day = value % 1000;
+    if (year % 4 == 0 && (year % 100 != 0 || year % 400 == 0))
+        days[1]++;
+    for (unsigned month = 0; day && month < 12; month++) {
+        if (day <= days[month]) {
+            snprintf(out, size, "%2u-%.3s-%4u", day, names[month], year);
+            return;
+        }
+        day -= days[month];
+    }
+    snprintf(out, size, "xx-yyy-xxxx");
+}
 
-      case ST_TM:
-        /* Second tape mark in a row - treat as end of medium */
-        status = ST_EOM;
-        break;
-
-      default:
-        if ((status & ST_ERROR) == 0) {
-          status &= ST_LENGTH;
-
-          if ((status == sizeof(struct dos11hdr1)) ||
-              (status == sizeof(struct dos11hdr2))) {
-            char filename[32];
-            struct dos11hdr2 *hdr = (struct dos11hdr2 *)record;
-            int offset = 0, extension;
-            char *useAscii;
-            uint32 errorCount = 0, length, i;
-
-            /*
-             * Construct the output filename
-             */
-            offset += r50AscNoSpace(hdr->fname[0], &filename[offset]);
-            offset += r50AscNoSpace(hdr->fname[1], &filename[offset]);
-            if (status == sizeof(struct dos11hdr2))
-              offset += r50AscNoSpace(hdr->fname3, &filename[offset]);
-            if (ppn) {
-              sprintf(&filename[offset], "_%o_%o", hdr->prog, hdr->proj);
-              offset = strlen(filename);
-            }
-            extension = offset;
-            filename[offset++] = '.';
-            offset += r50AscNoSpace(hdr->ext, &filename[offset]);
-            filename[offset++] = '\0';
-
-            useAscii = strstr(ascii, &filename[extension]);
-
-            printf("   Extracting: %s ", filename);
-
-            initAscii();
-
-            if ((file = fopen(filename, "w")) != NULL) {
-              do {
-                switch (status = ReadTapeRecord(record, sizeof(record))) {
-                  case ST_EOM:
-                  case ST_TM:
-                    break;
-
-                  default:
-                    if ((status & ST_ERROR) != 0)
-                      errorCount++;
-                    length = status & ST_LENGTH;
-
-                    if (useAscii != NULL) {
-                      /*
-                       * Process each character separately in order to map
-                       * CRLF -> LF.
-                       */
-                      for (i = 0; i < length; i++)
-                        xferAscii(record[i]);
-                    } else {
-                      if (fwrite(record, sizeof(char), length, file) != length)
-                        errorCount++;
-                    }
+/* Preserve lone CR; accept both LF and CRLF host text and write CRLF once. */
+static int write_data(FILE *tape, FILE *input, unsigned size, int ascii)
+{
+    unsigned char data[MAXRCLNT];
+    size_t used = 0, n;
+    int previous = 0, ch;
+    if (!ascii) {
+        while ((n = fread(data, 1, size, input)) != 0)
+            if (WriteTapeRecord(tape, data, (uint32)n))
+                return 0;
+    } else {
+        while ((ch = fgetc(input)) != EOF) {
+            if (ch == '\n' && previous != '\r') {
+                data[used++] = '\r';
+                if (used == size) {
+                    if (WriteTapeRecord(tape, data, (uint32)used))
+                        return 0;
+                    used = 0;
                 }
-              } while ((status != ST_EOM) && (status != ST_TM));
-              flushAscii();
-              printf("%s \n", errorCount ? "Errors detected" : "Done");
-              fclose(file);
-              break;
-            } else printf("*** File open failure\n");
-          } else fprintf(stderr, "   *** Unexpected record size\n");
-        } else fprintf(stderr, "   *** Directory entry contains error\n");
-
-        /*
-         * Scan forward to the end of this file
-         */
-        do {
-          status = ReadTapeRecordLength();
-        } while ((status != ST_EOM) && (status != ST_TM));
+            }
+            data[used++] = (unsigned char)ch;
+            if (used == size) {
+                if (WriteTapeRecord(tape, data, (uint32)used))
+                    return 0;
+                used = 0;
+            }
+            previous = ch;
+        }
+        if (used && WriteTapeRecord(tape, data, (uint32)used))
+            return 0;
     }
-  } while (status != ST_EOM);
+    return !ferror(input);
 }
-
-/*++
- *      listDirectory
- *
- *  List the directory from the current open tape to stdout.
- *
- * Inputs:
- *
- *      None
- *
- * Outputs:
- *
- *      None
- *
- * Returns:
- *
- *      None
- *
- --*/
-void listDirectory(void)
+
+int appendFile(FILE *tape, const char *name, const struct dos11_options *options, int *separator)
 {
-  unsigned int status;
-
-  do {
-    switch (status = ReadTapeRecord(record, sizeof(record))) {
-      case ST_EOM:
-        break;
-
-      case ST_TM:
-        /* Second tape mark in a row - treat as end of medium */
-        status = ST_EOM;
-        break;
-
-      default:
-        if ((status & ST_ERROR) == 0) {
-          status &= ST_LENGTH;
-
-          if ((status == sizeof(struct dos11hdr1)) ||
-              (status == sizeof(struct dos11hdr2))) {
-            char filename[14], sdate[12];
-            struct dos11hdr2 *hdr = (struct dos11hdr2 *)record;
-            uint32 errorCount = 0, length = 0;
-
-            memset(filename, ' ', sizeof(filename));
-            filename[13] = '\0';
-
-            r50Asc(hdr->fname[0], &filename[0]);
-            r50Asc(hdr->fname[1], &filename[3]);
-            if (status == sizeof(struct dos11hdr2))
-              r50Asc(hdr->fname3, &filename[6]);
-            filename[9] = '.';
-            r50Asc(hdr->ext, &filename[10]);
-
-            dos11Date(hdr->date, sdate);
-
-            printf("%s %s <%03o> [%3o,%3o] ",
-                   filename, sdate, hdr->prot, hdr->prog, hdr->proj);
-
-            do {
-              switch (status = ReadTapeRecordLength()) {
-                case ST_EOM:
-                case ST_TM:
-                  printf("%u bytes%s\n", length, errorCount ? "(E)" : "");
-                  break;
-
-                default:
-                  if ((status & ST_ERROR) != 0)
-                    errorCount++;
-                  length += status & ST_LENGTH;
-                  break;
-              }
-            } while ((status != ST_EOM) && (status != ST_TM));
-            break;
-          } else fprintf(stderr, "   *** Unexpected record size\n");
-        } else fprintf(stderr, "   *** Directory entry contains error\n");
-
-        /*
-         * Scan forward to the end of this file
-         */
-        do {
-          status = ReadTapeRecordLength();
-        } while ((status != ST_EOM) && (status != ST_TM));
+    unsigned char header[DOS11_LONG_LABEL] = {0};
+    char stem[9], extension[4] = {0};
+    const char *base = name, *dot;
+    unsigned hdr_len = options->short_label ? DOS11_SHORT_LABEL : DOS11_LONG_LABEL;
+    time_t now = time(NULL);
+    struct tm *today = localtime(&now);
+    if (!today || today->tm_year < 70 || today->tm_year > 135) {
+        fputs("Host date outside DOS/BATCH-11 label range\n", stderr);
+        return 3;
     }
-  } while (status != ST_EOM);
+    for (const char *p = name; *p; p++) {
+        if (*p == '/'
+#ifdef _WIN32
+            || *p == '\\' || (p == name + 1 && *p == ':')
+#endif
+            )
+            base = p + 1;
+    }
+    dot = strrchr(base, '.');
+    size_t length = dot ? (size_t)(dot - base) : strlen(base);
+    if (!length)
+        return 3;
+    memset(stem, ' ', sizeof stem);
+    memcpy(stem, base, length < sizeof stem ? length : sizeof stem);
+    put_word(header, encode_three(stem));
+    put_word(header + 2, encode_three(stem + 3));
+    if (!options->short_label)
+        put_word(header + 12, encode_three(stem + 6));
+    if (dot) {
+        size_t ext_len = strlen(++dot);
+        if (ext_len > 3)
+            ext_len = 3;
+        char padded[3] = {' ', ' ', ' '};
+        memcpy(padded, dot, ext_len);
+        memcpy(extension, dot, ext_len);
+        put_word(header + 4, encode_three(padded));
+    }
+    header[6] = (unsigned char)options->programmer;
+    header[7] = (unsigned char)options->project;
+    put_word(header + 8, 0233);
+    put_word(header + 10, (unsigned)((today->tm_year - 70) * 1000 + today->tm_yday + 1));
+
+    FILE *input = fopen(name, "rb");
+    if (!input) {
+        perror(name);
+        return 3;
+    }
+    if (TapeSameFile(input, tape) != 0) {
+        fprintf(stderr, "%s: input must be distinct from tape\n", name);
+        fclose(input);
+        return 3;
+    }
+    int ok = (!*separator || !WriteTapeMark(tape, 0)) && !WriteTapeRecord(tape, header, hdr_len) &&
+             write_data(tape, input, options->reclen, ascii_extension(options->ascii, extension));
+    *separator = 0;
+    if (fclose(input))
+        ok = 0;
+    if (!ok || WriteTapeMark(tape, 0) || WriteTapeMark(tape, 1))
+        return 6;
+    return 0;
+}
+
+/* Listing keeps the original fixed-width RAD50 name; extraction drops spaces. */
+static int decode_name(const unsigned char *hdr, uint32 size, char display[14])
+{
+    memcpy(display, "         .   ", 14);
+    return (size == DOS11_SHORT_LABEL || size == DOS11_LONG_LABEL) &&
+           decode_three(hdr, display) && decode_three(hdr + 2, display + 3) &&
+           decode_three(hdr + 4, display + 10) &&
+           (size == DOS11_SHORT_LABEL || decode_three(hdr + 12, display + 6));
+}
+
+static void compact(const char *source, size_t n, char *dest)
+{
+    for (size_t i = 0; i < n; i++)
+        if (source[i] != ' ')
+            *dest++ = source[i];
+    *dest = '\0';
+}
+
+/* Normalize CRLF to LF across record boundaries. Preserve an unmatched CR. */
+static int extract_text(FILE *output, const unsigned char *data, size_t size, int *pending)
+{
+    for (size_t i = 0; i < size; i++) {
+        int ch = data[i];
+        if (*pending && ch != '\n' && fputc('\r', output) == EOF)
+            return 0;
+        *pending = ch == '\r';
+        if (!*pending && fputc(ch, output) == EOF)
+            return 0;
+    }
+    return 1;
+}
+
+int readDirectory(FILE *tape, int extract, const struct dos11_options *options,
+                  int input_count, char **input_names)
+{
+    unsigned char data[MAXRCLNT];
+    int result = 0;
+    for (;;) {
+        uint32 type = ReadTapeRecord(tape, data, sizeof data);
+        char display[14], stem[10], ext[4], filename[32], date[24];
+        FILE *output = NULL;
+        uint64_t length = 0;
+        int text = 0, pending = 0, error = 0;
+        if (type == ST_TM || type == ST_EOM)
+            break;
+        if (type == ST_IOERR)
+            return 4;
+        int valid = decode_name(data, type, display);
+        if (valid) {
+            compact(display, 9, stem);
+            compact(display + 10, 3, ext);
+            valid = *stem && strcmp(stem, ".") && strcmp(stem, "..");
+        }
+        if (!valid) {
+            fputs("Invalid DOS/BATCH-11 file label; skipping file\n", stderr);
+            result = 4;
+        } else if (extract) {
+            if (options->extra)
+                snprintf(filename, sizeof filename, "%s_%o_%o%s%s", stem,
+                         (unsigned)data[7], (unsigned)data[6], *ext ? "." : "", ext);
+            else
+                snprintf(filename, sizeof filename, "%s%s%s", stem, *ext ? "." : "", ext);
+            output = open_extracted(tape, filename, input_count, input_names);
+            if (!output) {
+                perror(filename);
+                result = 4;
+            } else {
+                printf("   Extracting: %s ", filename);
+                text = ascii_extension(options->ascii, ext);
+            }
+        } else {
+            format_date(get_word(data + 10), date, sizeof date);
+            printf("%s %s <%03o> [%3o,%3o] ", display, date, get_word(data + 8),
+                   (unsigned)data[7], (unsigned)data[6]);
+        }
+        for (;;) {
+            type = output ? ReadTapeRecord(tape, data, sizeof data) : ReadTapeRecordLength(tape);
+            if (type == ST_TM || type == ST_EOM || type == ST_IOERR)
+                break;
+            uint32 n = type & ST_LENGTH;
+            length += n;
+            if (type & ST_ERROR)
+                error = 1;
+            if (output && (text ? !extract_text(output, data, n, &pending) : fwrite(data, 1, n, output) != n))
+                error = 1;
+        }
+        if (output) {
+            if (pending && fputc('\r', output) == EOF)
+                error = 1;
+            if (fclose(output))
+                error = 1;
+            puts(error ? "Errors detected" : "Done");
+        } else if (valid && !extract)
+            printf("%" PRIu64 " bytes%s\n", length, error ? "(E)" : "");
+        if (type == ST_IOERR)
+            return 4;
+        if (error)
+            result = 4;
+        if (type == ST_EOM)
+            break;
+    }
+    return result;
 }

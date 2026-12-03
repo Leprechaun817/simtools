@@ -6,7 +6,7 @@ BIN=/usr/local/bin
 INSTALL=install
 CC=gcc
 
-$(TOOL): $(TOOL).c tapeio.c dos11.c tapeio.h dos11.h tap.h defs.h
+$(TOOL): $(TOOL).c tapeio.c dos11.c tapeio.h dos11.h tap.h defs.h ../../converters/support/tape_records.h ../../converters/support/tape_records.inc ../../converters/support/image_output.h ../../converters/support/tape_extract.h
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $(TOOL) $(TOOL).c tapeio.c dos11.c $(LDLIBS)
 
 .PHONY: clean install uninstall

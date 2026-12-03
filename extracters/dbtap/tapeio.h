@@ -25,38 +25,6 @@
 
 */
 
-#include "tap.h"
 #include "defs.h"
-
-/*
- * Tape open status return codes
- */
-#define TIO_SUCCESS	0		/* operation successful */
-#define TIO_ERROR	-1		/* error record seen */
-#define TIO_CORRUPT	-2		/* tape format is corrupt */
-#define TIO_OPENFAIL	-3		/* open operation failed */
-#define TIO_CREATEFAIL	-4		/* create operation failed */
-#define TIO_IOERROR	-5		/* I/O error */
-
-/*
- * Tape open/close routines.
- */
-extern int OpenTapeForRead(char *);
-extern int OpenTapeForWrite(char *);
-extern int OpenTapeForAppend(char *);
-extern void CloseTape(void);
-
-/*
- * Tape I/O routines.
- */
-uint32 ReadTapeRecord(void *, int);
-uint32 ReadTapeRecordLength(void);
-int WriteTapeRecord(void *, int);
-int WriteTapeMark(int);
-
-/*
- * Buffered I/O routines
- */
-void initTapeBuffering(int);
-int flushTapeBuffering(void);
-int writeTapeBuffering(char);
+#include "tap.h"
+#include "../../converters/support/tape_records.h"

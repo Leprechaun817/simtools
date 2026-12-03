@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.23)
+project(dbtap LANGUAGES C)
+include(../../converters/support/Converter.cmake)
+target_sources(dbtap PRIVATE tapeio.c dos11.c)
+install(FILES dbtap.txt DESTINATION share/doc/dbtap)

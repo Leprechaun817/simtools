@@ -25,36 +25,22 @@
 
 */
 
-#include "defs.h"
+#ifndef SIMTOOLS_DBTAP_DOS11_H
+#define SIMTOOLS_DBTAP_DOS11_H
+#include <stdio.h>
 
-/*
- * Actual file header as used in DOS/BATCH-11.
- */
-struct dos11hdr1 {
-  uint16		fname[2];	/* first 6 chars of filename (RAD50) */
-  uint16		ext;		/* 3 letter file extension (RAD50) */
-  uint8			proj;		/* project # (octal) */
-  uint8			prog;		/* programmer # (octal) */
-  uint16		prot;		/* protection code (octal) */
-  uint16		date;		/* (year-1970) * 1000 + day of year */
+/* Little-endian label words: name[0], name[1], extension, UIC, protection,
+   creation date, and (in the 14-byte form) a reserved or third name word. */
+#define DOS11_SHORT_LABEL 12
+#define DOS11_LONG_LABEL  14
+
+struct dos11_options {
+    const char *ascii;
+    unsigned project, programmer, reclen;
+    int short_label, extra;
 };
 
-/*
- * File header as seen on many archive tapes.
- */
-struct dos11hdr2 {
-  uint16		fname[2];	/* first 6 chars of filename (RAD50) */
-  uint16		ext;		/* 3 letter file extension (RAD50) */
-  uint8			proj;		/* project # (octal) */
-  uint8			prog;		/* programmer # (octal) */
-  uint16		prot;		/* protection code (octal) */
-  uint16		date;		/* (year-1970) * 1000 + day of year */
-  uint16		fname3;		/* optional, letters 7 - 9 of name */
-};
-
-/*
- * DOS/BATCH-11 processing functions
- */
-int appendFile(char *, char *, uint8, uint8, int, int);
-void extractFiles(char *, int);
-void listDirectory(void);
+int appendFile(FILE *tape, const char *name, const struct dos11_options *options, int *separator);
+int readDirectory(FILE *tape, int extract, const struct dos11_options *options,
+                  int input_count, char **input_names);
+#endif

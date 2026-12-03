@@ -25,294 +25,115 @@
 
 */
 
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
 #include "dos11.h"
 #include "tapeio.h"
-char *ascii = "";
-int extra = 0, strict = 0, reclen = 512;
-uint8 prog = 1, proj = 1;
 
-int list = 0, create = 0, append = 0, extract = 0;
-
-/*++
- *      usage
- *
- *  Display a usage message on stderr and exit.
- *
- * Inputs:
- *
- *      None
- *
- * Outputs:
- *
- *      None
- *
- * Returns:
- *
- *      None
- *
- --*/
-void usage(void)
+static int usage(void)
 {
-  fprintf(stderr,
-          "Usage: dbtap -lcae [-r len -A <list> -E -S -P pg,pj] container [...]\n\n");
-  fprintf(stderr,
-          "   List contents of container file(s):\n");
-  fprintf(stderr,
-          "     dbtap -l container ...\n\n");
-  fprintf(stderr,
-          "   Create new container and append file(s):\n");
-  fprintf(stderr,
-          "     dbtap -c [-r len -A <list> -S -P pg,pj] container file ...\n\n");
-  fprintf(stderr,
-          "   Append file(s) to an existing container:\n");
-  fprintf(stderr,
-          "     dbtap -a [-r len -A <list> -S -P pg,pj] container file ...\n\n");
-  fprintf(stderr,
-          "   Extract files from container(s):\n");
-  fprintf(stderr,
-          "     dbtap -e [-A <list> -E] container ...\n\n");
-  fprintf(stderr, "\nSwitches:\n\n");
-  fprintf(stderr,
-          "-r len     - Specifiy max tape record size (512 <= len <= 65536)\n");
-  fprintf(stderr,
-          "-A <list>  - Specify filename extension for ASCII tranefer mode\n");
-  fprintf(stderr,
-          "             e.g. \".MAC,.BAT\" or \".MAC:.BAT\"\n");
-  fprintf(stderr,
-          "-E         - Include prog,proj in filename when extracting\n");
-  fprintf(stderr,
-          "             e.g. FILE_ggg_jjj.EXT\n");
-  fprintf(stderr,
-          "-S         - Use DOS/BATCH-11 6+3 filenames (rather than 9+3)\n");
-  fprintf(stderr,
-          "-P pg,pj   - Specify prog,proj number when writing to tape\n");
-  fprintf(stderr,
-          "             Numbers are in octal. Default is [1,1].\n");
-  exit(1);
+    fputs("Usage: dbtap -l container ...\n"
+          "       dbtap -c|-a [-r size] [-A .EXT,.EXT] [-S] [-P project,programmer] container file ...\n"
+          "       dbtap -e [-A .EXT,.EXT] [-E] container ...\n"
+          "Record sizes 512..65536 (default 512); account numbers in octal.\n", stderr);
+    return 1;
 }
-
-/*++
- *      main
- *
- *  Entry point for the dbtap program.
- *
- * Inputs:
- *
- *      argc            - # of supplied arguments
- *      argv            - array of argument strings
- *
- * Outputs:
- *
- *      None
- *
- * Returns:
- *
- *      Exit status for dbtap
- *
- --*/
-int main(
-  int argc,
-  char *argv[]
-)
+
+static int parse_uic(const char *text, struct dos11_options *options)
 {
-  int ch;
-  uint8 myprog, myproj;
+    char *end;
+    const char *second;
+    unsigned long a = strtoul(text, &end, 8);
+    if (!isdigit((unsigned char)*text) || *end != ',' || a > 0377)
+        return 0;
+    second = end + 1;
+    unsigned long b = strtoul(second, &end, 8);
+    if (!isdigit((unsigned char)*second) || *end || b > 0377)
+        return 0;
+    options->project = (unsigned)a;
+    options->programmer = (unsigned)b;
+    return 1;
+}
 
-  while ((ch = getopt(argc, argv, "lcaer:A:EP:S")) != -1) {
-    switch (ch) {
-      case 'l':
-        list = 1;
-        break;
+static int open_status(int status, const char *name)
+{
+    if (status == TIO_SUCCESS || status == TIO_ERROR)
+        return 0;
+    fprintf(stderr, "%s: %s\n", name, status == TIO_CORRUPT ? "invalid or unsupported SIMH tape"
+            : status == TIO_IOERROR ? "tape I/O error" : "cannot open or create tape");
+    return status == TIO_CORRUPT ? 2 : status == TIO_IOERROR ? 5 : 3;
+}
 
-      case 'c':
-        create = 1;
-        break;
-
-      case 'a':
-        append = 1;
-        break;
-
-      case 'e':
-        extract = 1;
-        break;
-
-      case 'r':
-        reclen = strtoul(optarg, NULL, 0);
-        if (reclen < 512)
-          reclen = 512;
-        if (reclen > MAXRCLNT)
-          reclen = MAXRCLNT;
-        break;
-
-      case 'A':
-        ascii = optarg;
-        break;
-
-      case 'E':
-        extra = 1;
-        break;
-
-      case 'P':
-        if (sscanf(optarg, "%hho,%hho", &myprog, &myproj) != 2)
-          usage();
-
-        prog = myprog;
-        proj = myproj;
-        break;
-
-      case 'S':
-        strict = 1;
-        break;
-
-      case '?':
-      default:
-        usage();
-    }
-  }
-  argc -= optind;
-  argv += optind;
-
-  /*
-   * Only one of -l, -c, -a, -e can be specified.
-   */
-  if ((list + create + append + extract) != 1)
-    usage();
-
-  if (list != 0) {
-    /*
-     * List directories on one or more container files.
-     */
-    if (argc == 0)
-      usage();
-
-    while (argc >= 1) {
-      switch (OpenTapeForRead(argv[0])) {
-        case TIO_SUCCESS:
-        case TIO_ERROR:
-          printf("%s:\n\n", argv[0]);
-          listDirectory();
-          printf("\n");
-          CloseTape();
-          break;
-
-        case TIO_CORRUPT:
-          fprintf(stderr, "%s is not a SIMH .tap container file\n", argv[0]);
-          exit(2);
-
-        case TIO_OPENFAIL:
-          fprintf(stderr, "%s open failed\n", argv[0]);
-          exit(3);
-      }
-      argc--, argv++;
-    }
-  } else if (create != 0) {
-    /*
-     * Create a new container file and append 0 or more files to the tape.
-     */
-    if (argc <= 1)
-      usage();
-
-    switch (OpenTapeForWrite(argv[0])) {
-      case TIO_SUCCESS:
-        argc--, argv++;
-
-        while (argc >= 1) {
-          switch (appendFile(argv[0], ascii, prog, proj, reclen, strict)) {
-            case -1:
-              fprintf(stderr, "Failed to append %s to tape\n", argv[0]);
-              fprintf(stderr, "Container file is probably corrupt\n");
-              exit(6);
-
-            case 1:
-              fprintf(stderr, "Failed to open file %s - skipping\n", argv[0]);
-              /* FALLTHROUGH */
-
-            case 0:
-              break;
-          }
-          argc--, argv++;
+int main(int argc, char **argv)
+{
+    struct dos11_options options = {"", 1, 1, 512, 0, 0};
+    int mode = 0, ch, status, result = 0, separator = 0;
+    FILE *tape;
+    while ((ch = getopt(argc, argv, "lcaer:A:EP:S")) != -1) {
+        switch (ch) {
+        case 'l': case 'c': case 'a': case 'e':
+            if (mode && mode != ch)
+                return usage();
+            mode = ch;
+            break;
+        case 'r': {
+            char *end;
+            long size = strtol(optarg, &end, 0);
+            if (end == optarg || *end)
+                return usage();
+            options.reclen = size < 512 ? 512 : size > MAXRCLNT ? MAXRCLNT : (unsigned)size;
+            break;
         }
-        CloseTape();
-        break;
-
-      case TIO_IOERROR:
-        fprintf(stderr, "Error writing to container file - %s\n", argv[0]);
-        exit(5);
-
-      case TIO_CREATEFAIL:
-        fprintf(stderr, "Failed to create container file - %s\n", argv[0]);
-        exit(3);
-    }
-  } else if (append != 0) {
-    /*
-     * Open an existing container file and append 0 or more files to the tape.
-     */
-    if (argc <= 1)
-      usage();
-
-    switch (OpenTapeForAppend(argv[0])) {
-      case TIO_SUCCESS:
-      case TIO_ERROR:
-        argc--, argv++;
-
-        while (argc >= 1) {
-          switch (appendFile(argv[0], ascii, prog, proj, reclen, strict)) {
-            case -1:
-              fprintf(stderr, "Failed to append %s to tape\n", argv[0]);
-              fprintf(stderr, "Container file is probably corrupt\n");
-              exit(6);
-
-            case 1:
-              fprintf(stderr, "Failed to open file %s - skipping\n", argv[0]);
-              /* FALLTHROUGH */
-
-            case 0:
-              break;
-          }
-          argc--, argv++;
+        case 'A': options.ascii = optarg; break;
+        case 'E': options.extra = 1; break;
+        case 'S': options.short_label = 1; break;
+        case 'P':
+            if (!parse_uic(optarg, &options))
+                return usage();
+            break;
+        default: return usage();
         }
-        CloseTape();
-        break;
-
-      case TIO_CORRUPT:
-        fprintf(stderr, "%s is not a SIMH .tap container file\n", argv[0]);
-        exit(2);
-
-      case TIO_OPENFAIL:
-        fprintf(stderr, "%s open failed\n", argv[0]);
-        exit(3);
     }
-  } else if (extract != 0) {
-    /*
-     * Extract files from one or more container files.
-     */
-    if (argc == 0)
-      usage();
-
-    while (argc >= 1) {
-      switch (OpenTapeForRead(argv[0])) {
-        case TIO_SUCCESS:
-        case TIO_ERROR:
-          printf("%s:\n\n", argv[0]);
-          extractFiles(ascii, extra);
-          printf("\n");
-          CloseTape();
-          break;
-
-        case TIO_CORRUPT:
-          fprintf(stderr, "%s is not a SIMH .tap container file\n", argv[0]);
-          exit(2);
-
-        case TIO_OPENFAIL:
-          fprintf(stderr, "%s open failed\n", argv[0]);
-          exit(3);
-      }
-      argc--, argv++;
+    argc -= optind;
+    argv += optind;
+    if (!mode || !argc)
+        return usage();
+    if (mode == 'e' || mode == 'l') {
+        for (int i = 0; i < argc; i++) {
+            status = open_status(OpenTapeForRead(&tape, argv[i]), argv[i]);
+            if (status)
+                return status;
+            printf("%s:\n\n", argv[i]);
+            status = readDirectory(tape, mode == 'e', &options, argc, argv);
+            if (fclose(tape))
+                status = 4;
+            if (status)
+                result = status;
+            putchar('\n');
+        }
+        return fflush(stdout) == EOF ? 4 : result;
     }
-  }
-
-  return 0;
+    if (argc < 2)
+        return usage();
+    status = mode == 'a' ? OpenTapeForAppend(&tape, argv[0], &separator)
+                         : OpenTapeForWrite(&tape, argv[0]);
+    status = open_status(status, argv[0]);
+    if (status)
+        return status;
+    for (int i = 1; i < argc; i++) {
+        status = appendFile(tape, argv[i], &options, &separator);
+        if (status) {
+            fprintf(stderr, "%s: %s\n", argv[i], status == 6 ? "incomplete tape write" : "input skipped");
+            result = status;
+            if (status == 6)
+                break;
+        }
+    }
+    if (fclose(tape)) {
+        perror(argv[0]);
+        result = 6;
+    }
+    return result;
 }
