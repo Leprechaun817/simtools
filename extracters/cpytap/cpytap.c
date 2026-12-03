@@ -27,415 +27,205 @@
 
 #include <stdio.h>
 #include <stdlib.h>
-#include <unistd.h>
 #include <string.h>
+#include <unistd.h>
 #include "tapeio.h"
 
-#define MINRECLEN           1
-#define MAXRECLEN       65536
-#define DEFRECLEN       10240
-
-int reclen = DEFRECLEN;
-
-/*
- * We maintain an array of requests indexed by the file # on the source tape.
- */
-#define MAXFILES        100             /* Max files on tape */
-#define APPFILES         20             /* Max append files */
+#define MAXFILES 100
+#define APPFILES 20
 
 struct info {
-  int           reclen;                 /* Record length to be used */
-  char          *filename;              /* Filename */
+    const char *filename;
+    unsigned reclen;
 };
-
 struct fileop {
-  int           used;                   /* Use count */
-  int           skipfile;               /* Skip this file */
-  struct info   repfile;                /* Replace with this file */
-  struct info   insfiles[APPFILES];     /* Insert these files (in order) */
-} fileops[MAXFILES + 1];
+    int skipfile;
+    struct info repfile;
+    struct info insfiles[APPFILES];
+    unsigned used;
+};
+static struct fileop fileops[MAXFILES + 1], appendops;
 
-struct fileop appendops;
-
-char *srcfile = NULL, *dstfile = NULL;
-
-FILE *src = NULL, *dst = NULL;
-
-/*++
- *      usage
- *
- *  Display a usage message on stderr and exit.
- *
- * Inputs:
- *
- *      None
- *
- * Outputs:
- *
- *      None
- *
- * Returns:
- *
- *      Never returns
- *
- --*/
-void usage(void)
+static int usage(void)
 {
-  fprintf(stderr,
-          "Usage: cpytap src dst [-r len] [-S n] [-I n,file] [-R n,file] [-A file]\n");
-  fprintf(stderr,
-          "  Copy src .tap file to destination maintaining the internal\n"
-          "  record structure. The switches control file level changes to\n"
-          "  destination tape.\n");
-  fprintf(stderr, "\nSwitches:\n\n");
-  fprintf(stderr,
-          "-r len        - Specify max record size when writing new files.\n"
-          "                There may be multiple \"-r\" switches on the\n"
-          "                command line if the new files need different\n"
-          "                record sizes. (%u <= len <= %u, default %u)\n"
-          "                If len is outside the supported range, it will be\n"
-          "                quietly modified to the minimum or maximum value.\n",
-          MINRECLEN, MAXRECLEN, DEFRECLEN);
-  fprintf(stderr,
-          "-I n,file     - Insert specified file before file n of the source tape.\n");
-  fprintf(stderr,
-          "-R n,file     - Replace file n of the source tape with the specified file.\n");
-  fprintf(stderr,
-          "-S n          - Skip file n from the source tape.\n");
-  fprintf(stderr,
-          "-A file       - Append the specified file after all the files on\n"
-          "                the source tape have been copied to the destination.\n");
-  fprintf(stderr,
-          "\nFiles are number 1 - N according to their position on the\n"
-          "source tape.\n");
-  exit(1);
+    fputs("Usage: cpytap src dst [-r len] [-I n,file] [-R n,file] [-S n] [-A file]\n"
+          "File numbers 1..100; up to 20 inserts per position and 20 appends.\n", stderr);
+    return 1;
 }
-
-/*++
- *      copyFile
- *
- *  Copy the next file from the source tape to the destination tape
- *  replicating the record structure up to and including the tape mark.
- *
- * Inputs:
- *
- *      None
- *
- * Outputs:
- *
- *      ...
- *
- * Returns:
- *
- *      ST_EOM          - End of medium detected
- *      ST_TM           - Tape mark detected
- *
- --*/
-static unsigned int copyFile(void)
+
+static int parse_edits(int argc, char **argv)
 {
-  char record[MAXRCLNT];
-  uint32 len;
-
-  for (;;) {
-    switch (len = ReadTapeRecord(src, record, sizeof(record))) {
-        case ST_EOM:
-          return ST_EOM;
-
-        case ST_TM:
-          if (WriteTapeMark(dst, 0) == 0)
-            return ST_TM;
-          fprintf(stderr, "Error writing tape mark to destination tape\n");
-          exit(6);
-
-        default:
-          if (WriteTapeRecord(dst, record, len) == 0)
+    unsigned size = 10240;
+    int ch;
+    while ((ch = getopt(argc, argv, "r:A:I:R:S:")) != -1) {
+        struct fileop *op;
+        struct info addition;
+        long n;
+        char *end;
+        if (ch == '?')
+            return usage();
+        if (ch == 'r') {
+            n = strtol(optarg, &end, 0);
+            if (end == optarg || *end)
+                return usage();
+            size = n < 1 ? 1 : n > MAXRCLNT ? MAXRCLNT : (unsigned)n;
             continue;
-          fprintf(stderr, "Error writing record to destination tape\n");
-          exit(6);
-      }
-  }
+        }
+        addition.reclen = size;
+        if (ch == 'A') {
+            op = &appendops;
+            addition.filename = optarg;
+        } else {
+            n = strtol(optarg, &end, 0);
+            if (n < 1 || n > MAXFILES ||
+                (ch == 'S' ? *end != '\0' : *end != ',' || !end[1])) {
+                fprintf(stderr, "Invalid -%c argument: %s\n", ch, optarg);
+                return ch == 'S' ? 6 : 7;
+            }
+            op = &fileops[n];
+            if (ch == 'S') {
+                op->skipfile = 1;
+                continue;
+            }
+            addition.filename = end + 1;
+            if (ch == 'R') {
+                if (op->repfile.filename) {
+                    fprintf(stderr, "File %ld is already being replaced\n", n);
+                    return 8;
+                }
+                op->repfile = addition;
+                continue;
+            }
+        }
+        if (op->used == APPFILES) {
+            fprintf(stderr, "Too many -%c requests for this position\n", ch);
+            return 5;
+        }
+        op->insfiles[op->used++] = addition;
+    }
+    return optind == argc ? 0 : usage();
 }
-
-/*++
- *      writeFile
- *
- *  Write a file at the current position on the destination tape.
- *
- * Inputs:
- *
- *      filename        - Pointer to name of file to be written
- *      rlen            - Max record size to use
- *
- * Outputs:
- *
- *      ...
- *
- * Returns:
- *
- *      None
- *
- --*/
-static void writeFile(
-  char *filename,
-  int rlen
-)
-{
-  FILE *file;
-  size_t datalen;
-  char record[MAXRCLNT];
 
-  if ((file = fopen(filename, "r")) != NULL) {
-    while ((datalen = fread(record, sizeof(char), rlen, file)) != 0) {
-      if (ferror(file)) {
-        fprintf(stderr, "Error reading %s\n", filename);
-        exit(4);
-      }
-      if (WriteTapeRecord(dst, record, rlen) != 0) {
-        fprintf(stderr, "Error writing record to destination tape\n");
-        exit(5);
-      }
+static int write_file(FILE *dst, const struct info *file)
+{
+    unsigned char data[MAXRCLNT];
+    size_t n;
+    int status = 0;
+    FILE *input = fopen(file->filename, "rb");
+    if (!input) {
+        perror(file->filename);
+        return 3;
     }
-    if (WriteTapeMark(dst, 0) != 0) {
-      fprintf(stderr, "Error writing tape mark to destination tape\n");
-      exit(5);
+    if (TapeSameFile(input, dst) != 0) {
+        fprintf(stderr, "%s: edit input must be distinct from destination\n", file->filename);
+        status = 3;
     }
-    fclose(file);
-    return;
-  }
-  fprintf(stderr, "Failed to open file - %s\n", filename);
-  exit(3);
+    while (!status && (n = fread(data, 1, file->reclen, input)) != 0)
+        if (WriteTapeRecord(dst, data, (uint32)n))
+            status = 5;
+    if (ferror(input))
+        status = 4;
+    if (fclose(input))
+        status = 4;
+    if (!status && WriteTapeMark(dst, 0))
+        status = 5;
+    return status;
 }
-
-/*++
- *      parse
- *
- *  Parse a command line switch argument of the form "n,filename" where n
- *  is an integerin the range 1 - MAXFILES.
- *
- * Inputs:
- *
- *      arg             - Pointer to "n,filename" string
- *      file            - Pointer to int to receive "n"
- *      name            - Pointer to char* to receive filename
- *
- * Outputs:
- *
- *      ...
- *
- * Returns:
- *
- *      0               - Success
- *      -1              - Invalid argument format
- *
- --*/
-int parse(
-  char *arg,
-  int *file,
-  char **name
-)
+
+/* A leading single mark can represent an empty first file. Two marks terminate
+   the source. Never process an edit for the terminal mark as if it were a file. */
+static int copy_tape(FILE *src, FILE *dst)
 {
-  char *endptr;
-
-  *file = strtoul(arg, &endptr, 0);
-
-  if ((*endptr == ',') && (*++endptr == '\0'))
-    return -1;
-  if ((*file == 0) || (*file > MAXFILES))
-    return -1;
-
-  *name = endptr;
-  return 0;
+    unsigned char data[MAXRCLNT];
+    unsigned number = 1;
+    int wrote_file = 0;
+    uint32 type = ReadTapeRecord(src, data, sizeof data);
+    int leading_mark = type == ST_TM;
+    if (leading_mark) {
+        type = ReadTapeRecord(src, data, sizeof data);
+        if (type == ST_TM || type == ST_EOM)
+            leading_mark = 0;
+    }
+    while (type != ST_TM && type != ST_EOM) {
+        const struct fileop *op = number <= MAXFILES ? &fileops[number] : NULL;
+        int copy = !op || (!op->skipfile && !op->repfile.filename);
+        int status;
+        if (type == ST_IOERR)
+            return 4;
+        if (op) {
+            if (op->repfile.filename) {
+                if ((status = write_file(dst, &op->repfile)) != 0)
+                    return status;
+                wrote_file = 1;
+            }
+            for (unsigned i = 0; i < op->used; i++) {
+                if ((status = write_file(dst, &op->insfiles[i])) != 0)
+                    return status;
+                wrote_file = 1;
+            }
+        }
+        if (!leading_mark) {
+            while (type != ST_TM && type != ST_EOM) {
+                if (type == ST_IOERR)
+                    return 4;
+                if (copy && WriteTapeRecord(dst, data, type))
+                    return 6;
+                type = ReadTapeRecord(src, data, sizeof data);
+            }
+            if (type == ST_TM)
+                type = ReadTapeRecord(src, data, sizeof data);
+        }
+        leading_mark = 0;
+        if (copy) {
+            if (WriteTapeMark(dst, 0))
+                return 6;
+            wrote_file = 1;
+        }
+        if (number <= MAXFILES)
+            number++;
+    }
+    for (unsigned i = 0; i < appendops.used; i++) {
+        int status = write_file(dst, &appendops.insfiles[i]);
+        if (status)
+            return status;
+        wrote_file = 1;
+    }
+    if ((!wrote_file && WriteTapeMark(dst, 0)) || WriteTapeMark(dst, 0))
+        return 6;
+    return 0;
 }
-
-/*++
- *      main
- *
- *  Entry point for cpytap program.
- *
- * Inputs:
- *
- *      argc            - # of supplied arguments
- *      argv            - Array of argument strings
- *
- * Outputs:
- *
- *      None
- *
- * Returns:
- *
- *      Exit status for cpytap
- *
- --*/
-int main(
-  int argc,
-  char *argv[]
-)
+
+int main(int argc, char **argv)
 {
-  int ch, i, filenumber = 1, filenum;
-  char *filename;
-
-  if (argc < 3)
-    usage();
-
-  srcfile = argv[1];
-  dstfile = argv[2];
-  argc -= 2;
-  argv += 2;
-
-  memset(fileops, 0, sizeof(fileops));
-  memset(&appendops, 0, sizeof(appendops));
-
-  while ((ch = getopt(argc, argv, "r:A:I:R:S:")) != -1) {
-    switch (ch) {
-      case 'r':
-        reclen = strtoul(optarg, NULL, 0);
-        if (reclen < MINRECLEN)
-          reclen = MINRECLEN;
-        if (reclen > MAXRECLEN)
-          reclen = MAXRECLEN;
-    done:
-        break;
-
-      case 'A':
-        for (i = 0; i < APPFILES; i++) {
-          if (appendops.insfiles[i].filename == NULL) {
-            appendops.insfiles[i].reclen = reclen;
-            appendops.insfiles[i].filename = argv[optind];
-            goto done;
-          }
-        }
-        fprintf(stderr, "No space for appending file - %s\n", argv[optind]);
-        return 5;
-
-      case 'I':
-        if (parse(optarg, &filenum, &filename) != 0) {
-          fprintf(stderr, "Invalid argument - -I %s\n", optarg);
-          return 7;
-        }
-
-        for (i = 0; i < APPFILES; i++) {
-          if (fileops[filenum].insfiles[i].filename == NULL) {
-            fileops[filenum].insfiles[i].reclen = reclen;
-            fileops[filenum].insfiles[i].filename = filename;
-            goto done;
-          }
-        }
-        fprintf(stderr, "No space for inserting file - %s\n", filename);
-        return 5;
-
-      case 'R':
-        if (parse(optarg, &filenum, &filename) != 0) {
-          fprintf(stderr, "Invalid argument - -R %s\n", optarg);
-          return 7;
-        }
-        if (fileops[filenum].repfile.filename != NULL) {
-          fprintf(stderr, "File %u is already being replaced.\n", filenum);
-          return 8;
-        }
-        fileops[filenum].repfile.reclen = reclen;
-        fileops[filenum].repfile.filename = filename;
-        break;
-
-      case 'S':
-        filenum = strtoul(optarg, NULL, 0);
-        if ((filenum == 0) || (filenum > MAXFILES)) {
-          fprintf(stderr, "Invalid file number - -D %u\n", filenum);
-          return 6;
-        }
-        fileops[filenum].skipfile = 1;
-        break;
-
-      case '?':
-      default:
-        usage();
+    FILE *src, *dst;
+    int status;
+    if (argc < 3)
+        return usage();
+    status = parse_edits(argc - 2, argv + 2);
+    if (status)
+        return status;
+    status = OpenTapeForRead(&src, argv[1]);
+    if (status == TIO_ERROR)
+        fprintf(stderr, "%s: input contains error-flagged records\n", argv[1]);
+    else if (status != TIO_SUCCESS) {
+        fprintf(stderr, "%s: cannot open or validate source tape\n", argv[1]);
+        return status == TIO_CORRUPT ? 2 : status == TIO_OPENFAIL ? 3 : 4;
     }
-  }
-
-  /*
-   * Begin processing the source tape.
-   */
-  switch (OpenTapeForRead(&src, srcfile)) {
-    case TIO_SUCCESS:
-      break;
-
-    case TIO_ERROR:
-      fprintf(stderr, "%s has errors and may not copy correctly\n", srcfile);
-      break;
-
-    case TIO_CORRUPT:
-      fprintf(stderr, "%s is not a SIMH .tap container file\n", srcfile);
-      exit(2);
-
-    case TIO_OPENFAIL:
-      fprintf(stderr, "%s open failed\n", srcfile);
-      exit(3);
-  }
-
-  /*
-   * Begin processing the destination tape.
-   */
-  switch (OpenTapeForWrite(&dst, dstfile)) {
-    case TIO_SUCCESS:
-      break;
-
-    case TIO_IOERROR:
-      fprintf(stderr, "Error writing to destination tape - %s\n", dstfile);
-      exit(5);
-
-    case TIO_CREATEFAIL:
-      fprintf(stderr, "Failed to create destination tape - %s\n", dstfile);
-      exit(3);
-  }
-
-  /*
-   * Process the files on the tape.
-   */
-  for (;;) {
-    if (filenumber <= MAXFILES) {
-      struct fileop *op = &fileops[filenumber];
-
-      /*
-       * Process possible repalcement.
-       */
-      if (op->repfile.filename != NULL)
-        writeFile(op->repfile.filename, op->repfile.reclen);
-
-      /*
-       * Process any insertions before the current file.
-       */
-      for (i = 0; i < APPFILES; i++)
-        if (op->insfiles[i].filename != NULL)
-          writeFile(op->insfiles[i].filename, op->insfiles[i].reclen);
-
-      /*
-       * Now either copy or skip over the next file on the source tape.
-       */
-      if ((op->skipfile != 0) || (op->repfile.filename != 0)) {
-        if (SkipToNextTapeMark(src) == ST_EOM)
-          break;
-      } else {
-        if (copyFile() == ST_EOM)
-          break;
-      }
-      filenumber++;
-    } else {
-      /*
-       * If there are more than MAXFILES files on the source tape, just copy
-       * the remaining files.
-       */
-      if (copyFile() == ST_EOM)
-        break;
+    status = OpenTapeForWrite(&dst, argv[2]);
+    if (status != TIO_SUCCESS) {
+        fprintf(stderr, "%s: cannot create destination tape\n", argv[2]);
+        fclose(src);
+        return status == TIO_CREATEFAIL ? 3 : 5;
     }
-  }
-  /*
-   * Handle any appends
-   */
-  for (i = 0; i < APPFILES; i++)
-    if (appendops.insfiles[i].filename != NULL)
-      writeFile(appendops.insfiles[i].filename, appendops.insfiles[i].reclen);
-
-  WriteTapeMark(dst, 0);
-  CloseTape(src);
-  CloseTape(dst);
-  return 0;
+    status = copy_tape(src, dst);
+    if (fclose(src))
+        status = 4;
+    if (fclose(dst))
+        status = 5;
+    if (status) {
+        fprintf(stderr, "Copy failed (status %d)\n", status);
+        if (remove(argv[2]))
+            perror(argv[2]);
+    }
+    return status;
 }

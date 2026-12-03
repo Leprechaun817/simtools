@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.23)
+project(cpytap LANGUAGES C)
+include(../../converters/support/Converter.cmake)
+target_sources(cpytap PRIVATE tapeio.c)
+install(FILES cpytap.txt DESTINATION share/doc/cpytap)
