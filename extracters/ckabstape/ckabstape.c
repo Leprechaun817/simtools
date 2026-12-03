@@ -1,8 +1,12 @@
 #include <stdio.h>
 #include <stdlib.h>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 
 static unsigned char sixlut[64] = {
-'@','A','B','C','D','E','F','G', 
+'@','A','B','C','D','E','F','G',
 'H','I','J','K','L','M','N','O',
 'P','Q','R','S','T','U','V','W',
 'X','Y','Z','[','/',']','^','_',
@@ -12,65 +16,39 @@ static unsigned char sixlut[64] = {
 '8','9',':',';','<','=','>','?'
 };
 
-char sixbit(char c)
+static char sixbit(unsigned c)
 {
  return(sixlut[c & 0x3f]);
 }
 
-void printb(unsigned char c)
+/* Read the three marked frames of one 18-bit word. Keep the two high
+   bits of each frame in their historical display positions. */
+static int readframe(unsigned *word)
 {
-	int i;
-	for(i=0; i<8; i++){
-	 if((c & 0x80) == 0)
-	  printf("%c",'0');
-	 else
-	  printf("%c",'1');
-	 c = c << 1;
-	}
-	printf("\n");
+    unsigned value = 0;
+    for (unsigned i = 0; i < 3; ++i) {
+        int c;
+        while ((c = getchar()) != EOF && !(c & 0x80)) puts("{nul}");
+        if (c == EOF) {
+            if (!i && !ferror(stdin)) return 0;
+            fputs("ckabstape: incomplete paper-tape word or input error\n", stderr);
+            return -1;
+        }
+        value |= ((unsigned)c >> 6) << (27 - 3*i);
+        value |= ((unsigned)c & 077) << (12 - 6*i);
+    }
+    *word = value;
+    return 1;
 }
 
-/*
- * read an 18 bit paper tape frame
- *
- * bits 6,7 packed into high part of int so we can look at them
- */
-unsigned int readframe()
+static int required(unsigned *word)
 {
-	unsigned int i;
-	unsigned char c;
-	do{
-	 c = getchar(); 
-	 if(feof(stdin)) 
-	  exit(0);
-	  if((c & 0x80) == 0) printf("{nul}\n");
-	} while((c & 0x80) == 0);
-
-	i =    ((c & 0xc0)>>6)<<27;
-	i = i | (c & 0x3f)<<12;
-	do{
-	 c = getchar(); 
-	 if(feof(stdin)) 
-	  exit(0);
-	  if((c & 0x80) == 0) printf("{nul}\n");
-	} while((c & 0x80) == 0);
-
-	i = i |((c & 0xc0)>>6)<<24;
-	i = i | (c & 0x3f)<<6;
-
-	do{
-	 c = getchar(); 
-	 if(feof(stdin)) 
-	  exit(0);
-	  if((c & 0x80) == 0) printf("{nul}\n");
-	} while((c & 0x80) == 0);
-
-	i = i |((c & 0xc0)>>6)<<21;
-	i = i | (c & 0x3f);
-	return i;
+    if (readframe(word) == 1) { *word &= 0777777; return 1; }
+    fputs("ckabstape: incomplete absolute block\n", stderr);
+    return 0;
 }
 
-void disasm(unsigned int instr)
+static void disasm(unsigned int instr)
 {
 	char *idx;
 	if(instr & 0010000) idx = ",X"; else idx = "  ";
@@ -135,7 +113,7 @@ void disasm(unsigned int instr)
 	  break;
 	 case(0700042):
 	  printf("ION        ");
-	  break;	
+	  break;
 
 	 case(0700101):
 	  printf("RSF (hsrdr)");
@@ -189,7 +167,7 @@ void disasm(unsigned int instr)
 	  printf("TLS (ttyout)");
 	  break;
 
-	
+
 	 case(0703302):
 	  printf("CAF         ");
 	  break;
@@ -241,7 +219,7 @@ void disasm(unsigned int instr)
 	 case(0726000):
 	  printf("PXL         ");
 	  break;
-	
+
 
 /*
  * operate instructions
@@ -308,7 +286,7 @@ void disasm(unsigned int instr)
 	  break;
 	 case(0744002):
 	  printf("STL         ");
-	  break;	
+	  break;
 	 case(0744010):
 	  printf("CCL         ");
 	  break;
@@ -336,92 +314,55 @@ void disasm(unsigned int instr)
 	}
 }
 
-int main(int argc, char **argv)
+static int listing(void)
 {
-	int totalblks = 0;
-	int badblks = 0;
-	unsigned int currentwd = 0;
-	int bytecnt = 0;	
-	int col = 0;
-	int framecount;
-	unsigned int cksum;
-	unsigned int adr;
-
-        (void) argc;
-        (void) argv;
-
-	/*
-	 *  read 3 chars and pack them in a word 
-	 */
-        do {
-	     currentwd = readframe();
-	     printf("%010o ", currentwd);
-	     printf("%c %c %c ",sixbit((currentwd & 0770000) >>12),
-                                 sixbit((currentwd & 007700) >>6),
-			         sixbit(currentwd & 077) );
-	     col++;
-	     if(col == 4){
-	      printf("\n");
-	      col = 0;
-	     }
-	     if(currentwd & 00010000000) {
-	      printf("\n loader end ----\n");
-	     /*
-	      * start looking for binary data frames
-	      */
-	      while(1){
-	     /*
-	      * frames start at the first 0x80 punched
-	      * (check is in readframe..)
-	      */
-
-                  adr = readframe() & 0777777;		/*staring adr */
-	       cksum = adr;
-	       printf("ADR: %010o\n", adr);
-
-	       framecount = readframe() & 0777777;	/* word count */
-	       cksum += framecount;
-	       framecount = -(0xfffe0000 | framecount); /* sign extend */
-	       printf("CNT: %010o (%d)\n", framecount, framecount);
-
-	       if((adr & 0700000) != 0){
-	        printf("FRAMECOUNT == 0 START ADR == %06o\n", adr);
-		printf("TOTAL BLKS %d TOTAL ERRS %d\n", totalblks, badblks);
-	        exit(0);
-	       }
-
-	       currentwd = readframe() & 0777777;		/* checksum */
-	       cksum += currentwd;
-	       printf("CKS: %06o\n", currentwd);
-	       /*
-		* read all the data words
-	        */
-	       while(framecount > 0){
-	 	currentwd = readframe();
-	        cksum += currentwd & 0777777;
-		printf("%05o: %06o  ",adr++, currentwd & 0777777);
-		disasm(currentwd & 0777777);
-	        printf("   ; %c%c%c ",sixbit((currentwd & 0770000) >>12),
-                                 sixbit((currentwd & 007700) >>6),
-                                 sixbit(currentwd & 077) );
- 		printf("\n");
-		framecount--;
-	       }
-
-	       if(cksum&0777777){
-	        printf("****BAD CKSUM**** %06o\n",cksum&0777777);
-	        badblks++;
-	       }
-
-	       totalblks++;
-	      }
-	     }
-        } while(!feof(stdin));
-
-	if(bytecnt > 0){
-	 printf("%d chrs left\n", bytecnt);
-	}
-
-        exit(0);
+    unsigned word, column = 0, blocks = 0, errors = 0;
+    int rc;
+    while ((rc = readframe(&word)) == 1) {
+        printf("%010o %c %c %c ", word, sixbit(word >> 12), sixbit(word >> 6), sixbit(word));
+        if (++column == 4) { putchar('\n'); column = 0; }
+        if (word & 00010000000) break;
+    }
+    if (rc <= 0) return rc < 0;
+    puts("\n loader end ----");
+    for (;;) {
+        unsigned address, count_word, checksum;
+        rc = readframe(&address);
+        if (!rc && !blocks) return 0;  /* standalone RIM bootstrap */
+        if (rc != 1) { fputs("ckabstape: missing transfer address\n", stderr); return 1; }
+        address &= 0777777;
+        printf("ADR: %010o\n", address);
+        if (address & 0400000) {
+            printf("FRAMECOUNT == 0 START ADR == %06o\n", address);
+            printf("TOTAL BLKS %u TOTAL ERRS %u\n", blocks, errors);
+            return errors != 0;
+        }
+        if (!required(&count_word) || !required(&checksum)) return 1;
+        unsigned count = (0u - count_word) & 0777777;
+        printf("CNT: %010o (%u)\nCKS: %06o\n", count, count, checksum);
+        checksum += address + count_word;
+        for (unsigned i = 0; i < count; ++i) {
+            if (!required(&word)) return 1;
+            checksum += word;
+            printf("%05o: %06o  ", address++, word);
+            disasm(word);
+            printf("   ; %c%c%c \n", sixbit(word >> 12), sixbit(word >> 6), sixbit(word));
+        }
+        if (checksum & 0777777) {
+            printf("****BAD CKSUM**** %06o\n", checksum & 0777777);
+            ++errors;
+        }
+        ++blocks;
+    }
 }
 
+int main(int argc, char **argv)
+{
+    (void)argv;
+    if (argc != 1) { fputs("usage: ckabstape < paper-tape\n", stderr); return 1; }
+#ifdef _WIN32
+    if (_setmode(_fileno(stdin), _O_BINARY) == -1) { perror("stdin"); return 1; }
+#endif
+    int rc = listing();
+    return fflush(stdout) || ferror(stdout) ? 1 : rc;
+}
