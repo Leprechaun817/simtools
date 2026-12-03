@@ -43,6 +43,7 @@ attic
 !default.md
 !README.cmake.md
 !windows-gcc-validation.md
+!message-generator/README.windows.md
 
 # Mountpoints used for testing
 pc/*

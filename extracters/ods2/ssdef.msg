@@ -20,20 +20,20 @@
 !
 
 
-        .FACILITY COPY,85 /SHARED
-        .LITERAL COPY_CLOSEOUT        = ((COPY_FACILITY@16) + SHR$_ILLDESQUE + 2)           ! 0x085512d2 Error
-        .LITERAL COPY_COPIEDB         = ((COPY_FACILITY@16) + SHR$_NOTTERM + 3)             ! 0x085512db Info
-        .LITERAL COPY_COPIEDR         = ((COPY_FACILITY@16) + SHR$_CONFQUAL + 3)            ! 0x085512e3 Info
-        .LITERAL COPY_INVALIDNL       = ((COPY_FACILITY@16) + SHR$_CREATEDSTM + 2)          ! 0x085512fa Error
-        .LITERAL COPY_INVALIDVFU      = ((COPY_FACILITY@16) + SHR$_NOTRUNC + 2)             ! 0x08551302 Error
-        .LITERAL COPY_INVALIDC0       = ((COPY_FACILITY@16) + SHR$_PRODNOTINS + 2)          ! 0x0855130a Error
-        .LITERAL COPY_OPENIN          = ((COPY_FACILITY@16) + SHR$_FILDEL + 2)              ! 0x08551322 Error
-        .LITERAL COPY_OPENOUT         = ((COPY_FACILITY@16) + SHR$_INVQUAVAL + 2)           ! 0x0855132a Error
-        .LITERAL COPY_PARSEFAIL       = ((COPY_FACILITY@16) + SHR$_NOFILES + 2)             ! 0x08551332 Error
-        .LITERAL COPY_READERR         = ((COPY_FACILITY@16) + SHR$_FILNOTACC + 2)           ! 0x0855133a Error
-        .LITERAL COPY_SEARCHFAIL      = ((COPY_FACILITY@16) + SHR$_QUALMISS + 2)            ! 0x08551342 Error
-        .LITERAL COPY_WRITEERR        = ((COPY_FACILITY@16) + SHR$_FILSPCSRCH + 2)          ! 0x0855134a Error
-
+        .FACILITY COPY,85
+        .LITERAL COPY_CLOSEOUT        = (COPY_OFFSET@16) + SHR_CLOSEOUT + SHR_ERROR
+        .LITERAL COPY_COPIEDB         = (COPY_OFFSET@16) + SHR_COPIEDB + SHR_INFO
+        .LITERAL COPY_COPIEDR         = (COPY_OFFSET@16) + SHR_COPIEDR + SHR_INFO
+        .LITERAL COPY_INVALIDC0       = (COPY_OFFSET@16) + SHR_INVALIDC0 + SHR_ERROR
+        .LITERAL COPY_INVALIDNL       = (COPY_OFFSET@16) + SHR_INVALIDNL + SHR_ERROR
+        .LITERAL COPY_INVALIDVFU      = (COPY_OFFSET@16) + SHR_INVALIDVFU + SHR_ERROR
+        .LITERAL COPY_OFFSET          = COPY_FACILITY - ^X800
+        .LITERAL COPY_OPENIN          = (COPY_OFFSET@16) + SHR_OPENIN + SHR_ERROR
+        .LITERAL COPY_OPENOUT         = (COPY_OFFSET@16) + SHR_OPENOUT + SHR_ERROR
+        .LITERAL COPY_PARSEFAIL       = (COPY_OFFSET@16) + SHR_PARSEFAIL + SHR_ERROR
+        .LITERAL COPY_READERR         = (COPY_OFFSET@16) + SHR_READERR + SHR_ERROR
+        .LITERAL COPY_SEARCHFAIL      = (COPY_OFFSET@16) + SHR_SEARCHFAIL + SHR_ERROR
+        .LITERAL COPY_WRITEERR        = (COPY_OFFSET@16) + SHR_WRITEERR + SHR_ERROR
         .END
 
         .FACILITY COPY,85
@@ -57,23 +57,22 @@ NONAME           <no file name specified for output>
 
         .SEVERITY SEVERE
         .BASE 1000
-NOMEM            <out of memory expanding !AZ>
+NOMEM            <out of memory expanding !AZ> /FAO=1
 GLOBABT          <read error expanding !AZ> /FAO=1
 GLOBERR          <unknown error !UL processing !AZ> /FAO=2
 
         .END
 
 
-        .FACILITY CREATE,86 /SHARED
-        .LITERAL CREATE_OFFSET          = (86)                                                ! 0x00000050 Warning
-        .LITERAL CREATE_CLOSEOUT        = ((CREATE_FACILITY@16) + SHR$_ILLDESQUE + 2)         ! 0x085612d2 Error
-        .LITERAL CREATE_CREATED         = ((CREATE_FACILITY@16) + SHR$_ILLDIRCOPY + 3)        ! 0x085612eb Info
-        .LITERAL CREATE_EXISTS          = ((CREATE_FACILITY@16) + SHR$_INSVIRMEM + 3)         ! 0x085612f3 Info
-        .LITERAL CREATE_INVALIDNL       = ((CREATE_FACILITY@16) + SHR$_CREATEDSTM + 2)        ! 0x085612fa Error
-        .LITERAL CREATE_INVALIDVFU      = ((CREATE_FACILITY@16) + SHR$_NOTRUNC + 2)           ! 0x08561302 Error
-        .LITERAL CREATE_INVALIDC0       = ((CREATE_FACILITY@16) + SHR$_PRODNOTINS + 2)        ! 0x0856130a Error
-        .LITERAL CREATE_NOTDIR          = ((CREATE_FACILITY@16) + SHR$_FILPURG + 2)           ! 0x0856131a Error
-
+        .FACILITY CREATE,86
+        .LITERAL CREATE_CLOSEOUT      = (CREATE_OFFSET@16) + SHR_CLOSEOUT + SHR_ERROR
+        .LITERAL CREATE_CREATED       = (CREATE_OFFSET@16) + SHR_CREATED + SHR_INFO
+        .LITERAL CREATE_EXISTS        = (CREATE_OFFSET@16) + SHR_EXISTS + SHR_INFO
+        .LITERAL CREATE_INVALIDC0     = (CREATE_OFFSET@16) + SHR_INVALIDC0 + SHR_ERROR
+        .LITERAL CREATE_INVALIDNL     = (CREATE_OFFSET@16) + SHR_INVALIDNL + SHR_ERROR
+        .LITERAL CREATE_INVALIDVFU    = (CREATE_OFFSET@16) + SHR_INVALIDVFU + SHR_ERROR
+        .LITERAL CREATE_NOTDIR        = (CREATE_OFFSET@16) + SHR_NOTDIR + SHR_ERROR
+        .LITERAL CREATE_OFFSET        = CREATE_FACILITY - ^X800
         .END
 
         .FACILITY CREATE,86
@@ -90,9 +89,9 @@ CREDIRFAIL       <failed to create directory !AZ> /FAO=1
         .END
 
 
-        .FACILITY DELETE,87 /SHARED
-        .LITERAL DELETE_OPENIN          = ((DELETE_FACILITY@16) + SHR$_FILDEL)                ! 0x08571320 Warning
-
+        .FACILITY DELETE,87
+        .LITERAL DELETE_OFFSET        = DELETE_FACILITY - ^X800
+        .LITERAL DELETE_OPENIN        = (DELETE_OFFSET@16) + SHR_OPENIN + SHR_WARN
         .END
 
         .FACILITY DELETE,87
@@ -112,9 +111,9 @@ DIRNOTEMPTY      <directory is not empty>
         .END
 
 
-        .FACILITY DIFF,88 /SHARED
-        .LITERAL DIFF_OPENIN          = ((DIFF_FACILITY@16) + SHR$_FILDEL + 2)              ! 0x08581322 Error
-
+        .FACILITY DIFF,88
+        .LITERAL DIFF_OFFSET          = DIFF_FACILITY - ^X800
+        .LITERAL DIFF_OPENIN          = (DIFF_OFFSET@16) + SHR_OPENIN + SHR_ERROR
         .END
 
         .FACILITY DIFF,88
@@ -134,10 +133,10 @@ DIFFER           <files differ at record !UL>
         .END
 
 
-        .FACILITY DIRECT,89 /SHARED
-        .LITERAL DIRECT_NOFILES         = ((DIRECT_FACILITY@16) + SHR$_TOTAL)                 ! 0x08591310 Warning
-        .LITERAL DIRECT_OPENOUT         = ((DIRECT_FACILITY@16) + SHR$_INVQUAVAL + 2)         ! 0x0859132a Error
-
+        .FACILITY DIRECT,89
+        .LITERAL DIRECT_NOFILES       = (DIRECT_OFFSET@16) + SHR_NOFILES + SHR_WARN
+        .LITERAL DIRECT_OFFSET        = DIRECT_FACILITY - ^X800
+        .LITERAL DIRECT_OPENOUT       = (DIRECT_OFFSET@16) + SHR_OPENOUT + SHR_ERROR
         .END
 
         .FACILITY DIRECT,89
@@ -215,6 +214,10 @@ MAPFREE          "!9UL <= First free" /FAO=1
 
 
         .FACILITY DISM,90
+        .LITERAL DISM_OFFSET          = DISM_FACILITY - ^X800
+        .END
+
+        .FACILITY DISM,90
 
         .SEVERITY INFO
         .BASE 400
@@ -261,6 +264,10 @@ RMTDMTSUCC       <!AS successfully dismounted on node !AS> /FAO=2
 
 
         .FACILITY EXTEND,91
+        .LITERAL EXTEND_OFFSET        = EXTEND_FACILITY - ^X800
+        .END
+
+        .FACILITY EXTEND,91
 
         .SEVERITY INFO
         .BASE 400
@@ -273,8 +280,8 @@ CONFLQUAL        <can not specify both !AZallocate and !AZtruncate> /FAO=2
         .END
 
 
-        .FACILITY HELP,92 /SHARED
-
+        .FACILITY HELP,92
+        .LITERAL HELP_OFFSET          = HELP_FACILITY - ^X800
         .END
 
         .FACILITY HELP,92
@@ -331,6 +338,10 @@ SETCMDHISTVAL    <Command history limit must be greater than zero>
 
         .END
 
+
+        .FACILITY INIT,93
+        .LITERAL INIT_OFFSET          = INIT_FACILITY - ^X800
+        .END
 
         .FACILITY INIT,93
 
@@ -421,6 +432,10 @@ ERASEFAIL        <volume not completely erased>
 
 
         .FACILITY IO,94
+        .LITERAL IO_OFFSET            = IO_FACILITY - ^X800
+        .END
+
+        .FACILITY IO,94
 
         .SEVERITY INFO
         .BASE 400
@@ -487,6 +502,10 @@ VHDNOTVALID      <the VHD library !AZ is not usable> /FAO=1
 
         .END
 
+
+        .FACILITY MOUNT,95
+        .LITERAL MOUNT_OFFSET         = MOUNT_FACILITY - ^X800
+        .END
 
         .FACILITY MOUNT,95
 
@@ -684,10 +703,10 @@ DEVNOFE          <device does not support FORCED ERROR handling.!/To override us
         .END
 
 
-        .FACILITY ODS2,84 /SHARED
-        .LITERAL ODS2_NORMAL          = ((ODS2_FACILITY@16) + SHR_SUCCESS)                  ! 0x08540001 Success
-        .LITERAL ODS2_OPENIN          = ((ODS2_FACILITY@16) + SHR$_FILDEL)                  ! 0x08541320 Warning
-
+        .FACILITY ODS2,84
+        .LITERAL ODS2_NORMAL          = (ODS2_OFFSET@16) + SHR_NORMAL + SHR_SUCCESS
+        .LITERAL ODS2_OFFSET          = ODS2_FACILITY - ^X800
+        .LITERAL ODS2_OPENIN          = (ODS2_OFFSET@16) + SHR_OPENIN + SHR_WARN
         .END
 
         .FACILITY ODS2,84
@@ -756,10 +775,10 @@ NOMSG            <message number !8XL> /FAO=1
         .END
 
 
-        .FACILITY RENAME,96 /SHARED
-        .LITERAL RENAME_PARSEFAIL       = ((RENAME_FACILITY@16) + SHR$_NOFILES + 2)           ! 0x08601332 Error
-        .LITERAL RENAME_SEARCHFAIL      = ((RENAME_FACILITY@16) + SHR$_QUALMISS + 2)          ! 0x08601342 Error
-
+        .FACILITY RENAME,96
+        .LITERAL RENAME_OFFSET        = RENAME_FACILITY - ^X800
+        .LITERAL RENAME_PARSEFAIL     = (RENAME_OFFSET@16) + SHR_PARSEFAIL + SHR_ERROR
+        .LITERAL RENAME_SEARCHFAIL    = (RENAME_OFFSET@16) + SHR_SEARCHFAIL + SHR_ERROR
         .END
 
         .FACILITY RENAME,96
@@ -778,16 +797,15 @@ FAILED           <rename !AZ to !AZ failed> /FAO=2
         .END
 
 
-        .FACILITY RMS,1 /SYSTEM /SHARED
-        .LITERAL RMS$_NORMAL          = ((RMS$_FACILITY@16) + SHR_SUCCESS)                  ! 0x00010001 Success
-        .LITERAL RMS$_CONTROLO        = ((RMS$_FACILITY@16) + SS$_CONTROLO)                 ! 0x00010609 Success
-        .LITERAL RMS$_CONTROLY        = ((RMS$_FACILITY@16) + SS$_CONTROLY)                 ! 0x00010611 Success
-        .LITERAL RMS$_CREATED         = ((RMS$_FACILITY@16) + SS$_CREATED)                  ! 0x00010619 Success
-        .LITERAL RMS$_SUPERSEDE       = ((RMS$_FACILITY@16) + SS$_SUPERSEDE)                ! 0x00010631 Success
-        .LITERAL RMS$_CONTROLC        = ((RMS$_FACILITY@16) + SS$_CONTROLC)                 ! 0x00010651 Success
-        .LITERAL RMS$_OVRDSKQUOTA     = ((RMS$_FACILITY@16) + SS$_OVRDSKQUOTA)              ! 0x00010669 Success
-        .LITERAL RMS$_FILEPURGED      = ((RMS$_FACILITY@16) + SS$_FILEPURGED)               ! 0x00010679 Success
-
+        .FACILITY RMS,1 /SYSTEM
+        .LITERAL RMS$_CONTROLC        = ((RMS$_FACILITY@16) + SS$_CONTROLC)
+        .LITERAL RMS$_CONTROLO        = ((RMS$_FACILITY@16) + SS$_CONTROLO)
+        .LITERAL RMS$_CONTROLY        = ((RMS$_FACILITY@16) + SS$_CONTROLY)
+        .LITERAL RMS$_CREATED         = ((RMS$_FACILITY@16) + SS$_CREATED)
+        .LITERAL RMS$_FILEPURGED      = ((RMS$_FACILITY@16) + SS$_FILEPURGED)
+        .LITERAL RMS$_NORMAL          = ((RMS$_FACILITY@16) + SS$_NORMAL)
+        .LITERAL RMS$_OVRDSKQUOTA     = ((RMS$_FACILITY@16) + SS$_OVRDSKQUOTA)
+        .LITERAL RMS$_SUPERSEDE       = ((RMS$_FACILITY@16) + SS$_SUPERSEDE)
         .END
 
         .FACILITY RMS,1 /SYSTEM
@@ -1068,13 +1086,13 @@ JNLNOTAUTH       <VAX RMS Journaling not authorized; operation not performed>
         .END
 
 
-        .FACILITY SEARCH,97 /SHARED
-        .LITERAL SEARCH_CONTINUE        = ((SEARCH_FACILITY@16) + SHR$_DIRNOTCRE + 3)         ! 0x086112c3 Info
-        .LITERAL SEARCH_NOFILES         = ((SEARCH_FACILITY@16) + SHR$_TOTAL)                 ! 0x08611310 Warning
-        .LITERAL SEARCH_OPENIN          = ((SEARCH_FACILITY@16) + SHR$_FILDEL)                ! 0x08611320 Warning
-        .LITERAL SEARCH_PARSEFAIL       = ((SEARCH_FACILITY@16) + SHR$_NOFILES + 2)           ! 0x08611332 Error
-        .LITERAL SEARCH_SEARCHFAIL      = ((SEARCH_FACILITY@16) + SHR$_QUALMISS + 2)          ! 0x08611342 Error
-
+        .FACILITY SEARCH,97
+        .LITERAL SEARCH_CONTINUE      = (SEARCH_OFFSET@16) + SHR_CONTINUE + SHR_INFO
+        .LITERAL SEARCH_NOFILES       = (SEARCH_OFFSET@16) + SHR_NOFILES + SHR_WARN
+        .LITERAL SEARCH_OFFSET        = SEARCH_FACILITY - ^X800
+        .LITERAL SEARCH_OPENIN        = (SEARCH_OFFSET@16) + SHR_OPENIN + SHR_WARN
+        .LITERAL SEARCH_PARSEFAIL     = (SEARCH_OFFSET@16) + SHR_PARSEFAIL + SHR_ERROR
+        .LITERAL SEARCH_SEARCHFAIL    = (SEARCH_OFFSET@16) + SHR_SEARCHFAIL + SHR_ERROR
         .END
 
         .FACILITY SEARCH,97
@@ -1093,8 +1111,15 @@ BADSTRING        <search string !UL too short> /FAO=1
         .END
 
 
+        .FACILITY SHR,0
+        .LITERAL SHR_ERROR            = 2
+        .LITERAL SHR_INFO             = 3
+        .LITERAL SHR_SEVERE           = 4
+        .LITERAL SHR_SUCCESS          = 1
+        .LITERAL SHR_WARN             = 0
+        .END
+
         .FACILITY SHR,0 /SHARED
-        .LITERAL SHR_SEVERE          = (4)                                                 ! 0x00000000 Warning
 
         .SEVERITY WARNING
         .BASE 0
@@ -1794,12 +1819,11 @@ EXENQLM          <exceeded enqueue quota>
         .END
 
 
-        .FACILITY TYPE,98 /SHARED
-        .LITERAL TYPE_OFFSET          = (98)                                                ! 0x00000060 Warning
-        .LITERAL TYPE_CONTINUE        = ((TYPE_FACILITY@16) + SHR$_DIRNOTCRE + 3)           ! 0x086212c3 Info
-        .LITERAL TYPE_OPENIN          = ((TYPE_FACILITY@16) + SHR$_FILDEL)                  ! 0x08621320 Warning
-        .LITERAL TYPE_PARSEFAIL       = ((TYPE_FACILITY@16) + SHR$_NOFILES + 2)             ! 0x08621332 Error
-        .LITERAL TYPE_SEARCHFAIL      = ((TYPE_FACILITY@16) + SHR$_QUALMISS + 2)            ! 0x08621342 Error
-
+        .FACILITY TYPE,98
+        .LITERAL TYPE_CONTINUE        = (TYPE_OFFSET@16) + SHR_CONTINUE + SHR_INFO
+        .LITERAL TYPE_OFFSET          = TYPE_FACILITY - ^X800
+        .LITERAL TYPE_OPENIN          = (TYPE_OFFSET@16) + SHR_OPENIN + SHR_WARN
+        .LITERAL TYPE_PARSEFAIL       = (TYPE_OFFSET@16) + SHR_PARSEFAIL + SHR_ERROR
+        .LITERAL TYPE_SEARCHFAIL      = (TYPE_OFFSET@16) + SHR_SEARCHFAIL + SHR_ERROR
         .END
 

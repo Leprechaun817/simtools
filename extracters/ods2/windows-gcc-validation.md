@@ -1,5 +1,12 @@
 # ods2 Windows GCC validation
 
+The November results below identify the original ODS2 build. On 2026-12-03
+the message-generator qualification updated `genmsg.exe`, `ods2.exe` and the
+English MDF. The English catalog now contains 22 facility rows and 1,378
+messages. All 14 ODS2 regression cases passed with the updated build. Current
+hashes, the three deployment checks, and the earlier product hashes are in
+`bld/winlibs-x64/ods2-message/qualification.json`.
+
 Date: 2026-11-12. Source baseline: simtools `main`,
 `5215678fe8355ca498228db3d36b77f9a1af975e`, plus the local changes listed below.
 The checkout was clean when this utility's work began. Prior config11, fsio and

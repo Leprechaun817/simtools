@@ -30,7 +30,9 @@ our $VERSION = 0.1;
 use warnings;
 use strict;
 
-use File::Copy qw(move);
+use File::Basename qw(dirname);
+use File::Temp;
+use IO::Handle;
 
 use Getopt::Std;
 $Getopt::Std::STANDARD_HELP_VERSION = 1;
@@ -53,21 +55,15 @@ our( $opt_b, $opt_h, $opt_m, $opt_q, $opt_t );
 
 my $argv = join( ' ', @ARGV );
 
-getopts( 'bhqmt' );
+getopts( 'bhqmt' ) or exit 1;
 
 if( $opt_h ) {
     print( << 'HELP' );
-message [-hmq] in out
+message [-bqmth] [input ...] [output]
 
-in and out default to "-".
-
-in is any mixture of .h and .msg files.
-
-out will be a .h or .msg, the old version will be .bak or .bak.n.
-
-CAUTION: if more than one file is specified, the last file will be
-         over-written.  Use -b.
-
+With zero operands, read stdin and write stdout. One operand names an input.
+With two or more operands, the last names the output. Use - for either stream.
+Inputs may mix .h and .msg files. Put severity definitions before a VMS dump.
 options:
  -b backup output file to .bak (or .bak.n)
  -h this message
@@ -80,9 +76,10 @@ HELP
     exit;
 }
 
-my( $in, $out ) = ( \*STDIN, \*STDOUT );
-my $infile = '-';
+my $outname = @ARGV > 1 ? pop @ARGV : '-';
+my $out;
 my $at;
+my %explicit_literals;
 
 my %symtab = ( fac => { name => {}, num => {}, }, # Facility name <=> number
                msgno => {},                       # By message number
@@ -121,7 +118,7 @@ my $defsev;
 #  - .LITERAL supports limited syntax:
 #             only symbol = expression
 #             no right shift
-#             Perl operators not detected, Perl precedence used.
+#             arithmetic +, -, *, /, @ (left shift) and parentheses
 #
 #  - MESSAGE generates foo$_ FACILITY, even for customer facilities.  message generates
 #            foo_FACILITY for customer facilities; this enables MOUNT$ and MOUNT to co-exist.
@@ -145,53 +142,26 @@ my %sevnam = reverse ( warning => 0, success => 1, error => 2,
                        info => 3, severe => 4, fatal => 4,
                        undef5 => 5, undef6 => 6, undef7 => 7 );
 
-# Select output file, backing up output if requested
-
-if( @ARGV > 1 ) {
-    if( $ARGV[-1] ne '-' ) {
-        if( $opt_b && -f $ARGV[-1] ) {
-            my( $fn, $bak, $n ) = ( $ARGV[-1], '', 0 );
-            while( -f ($fn . $bak) ) {
-                $bak = '.bak';
-                $bak .= '.' . $n if( $n );
-                ++$n;
-            }
-            if( move( $ARGV[-1], $fn . $bak ) ) {
-                print STDERR ( "Saved $ARGV[-1] as $fn$bak\n" ) unless( $opt_q );
-            } else {
-                print STDER( "Can't backup $ARGV[-1]: $!\n" );
-                exit;
-            }
-        }
-        if(  !open( $out, '>', $ARGV[-1] ) ) {
-            print STDERR ( "Cant open $ARGV[-1]: $!\n" );
-            exit;
-        }
-    }
-    pop @ARGV;
+sub fail {
+    print STDERR @_;
+    exit 1;
 }
 
-# Read each input file
-
-do {
-    if( @ARGV ) {
-        if( $ARGV[0] ne "-" ) {
-            undef $in;
-            if( !open( $in, '<', $ARGV[0] ) ) {
-                print STDERR ( "Cant open $ARGV[0]: $!\n" );
-                exit;
-            }
-            $infile = $ARGV[0];
-            print STDERR ( "Processing $infile\n" ) unless( $opt_q );
-        }
-        shift @ARGV;
+# Read every input before replacing an existing output.
+push @ARGV, '-' unless @ARGV;
+for my $infile (@ARGV) {
+    my $in = \*STDIN;
+    if( $infile ne '-' ) {
+        undef $in;
+        open( $in, '<', $infile ) or fail( "Can't open $infile: $!\n" );
+        print STDERR "Processing $infile\n" unless $opt_q;
     }
-
+    my $line = 0;
     while( <$in> ) {
         s/\r//g;
         chomp;
 
-        $at = sprintf( "at line %u of %s\n", $., $infile );
+        $at = sprintf( "at line %u of %s\n", ++$line, $infile );
 
         # Facility names are the portion of a symbol name before
         # the first '_'.  Those ending in '$' are 'system" (DEC) facilities.
@@ -251,15 +221,7 @@ do {
         if( s{^\s*\.FACILITY\s+([^,]+),\s*([^\s/]+)}{}i ) {
             $facname = uc $1;
             $facno = decodenum( $2, '.FACILITY' );
-            unless( defined $facno ) {
-                undef $facname;
-                next;
-            }
-            if( $facno >= 2048 ) {
-                print STDERR ("$facname facility number ($facno) is too big $at" );
-                undef $facname;
-                next;
-            }
+            fail( "$facname facility number ($facno) is too big $at" ) if $facno >= 2048;
             if( s,/SHARED,,i ) {
                 $sharedfac = 1;
             } else {
@@ -274,7 +236,7 @@ do {
             s/\s+//g;
 
             if( length ) {
-                print STDERR ( "Unrecognized .FACILITY directive content '$_' for $facname $at\n" );
+                fail( "Unrecognized .FACILITY directive content '$_' for $facname $at\n" );
             }
             $facno |= 0x0800 unless( $sysfac );
 
@@ -316,40 +278,27 @@ do {
 
         if( s/^\s*\.BASE\s+(\S+)//i ) {
             $nextmsgno = decodenum( $1, '.BASE' );
-            unless( defined $nextmsgno ) {
-                undef $facname;
-                next;
-            }
-            if( $nextmsgno > 4095 ) {
-                undef $facname;
-                printf STDERR ("Message number too big for .BASE $at");
-                next;
-            }
+            fail( "Message number too big for .BASE $at" ) if $nextmsgno > 4095;
             s/\s*!.*$//;
             s/\s+//g;
             if( length ) {
-                printf STDERR ("Unrecognized content in .BASE directive $at");
-                undef $facname;
-                next;
+                fail( "Unrecognized content in .BASE directive $at" );
             }
             next;
         }
 
-        if( s/^\s*\.SEVERITY\s+(WARNING|SUCCESS|ERROR|INFO|SEVERE)\b//i ) {
-            unless( exists $sev{lc $1} ) {
-                print STDERR ("Unknown severity $1 in .SEVERITY $at" );
-                undef $facname;
-                next;
+        if( s/^\s*\.SEVERITY\s+([A-Z]+)\b//i ) {
+            my $severity = lc $1;
+            unless( exists $sev{$severity} ) {
+                fail( "Unknown severity $1 in .SEVERITY $at" );
             }
             s/\s*!.*$//;
             s/\s+//g;
             if( length ) {
-                printf STDERR ("Unrecognized content in .SEVERITY $at");
-                undef $facname;
-                next;
+                fail( "Unrecognized content in .SEVERITY $at" );
             }
 
-            $defsev = $sev{lc $1};
+            $defsev = $sev{$severity};
             next;
         }
 
@@ -362,44 +311,22 @@ do {
             # Otherwise, queue for evaluation.
 
             my $oe = $expr;
+            $explicit_literals{$symname} = { facility => $facname . $sysfac, source => $oe };
             $expr =~ s/\^[dD]0*(\d+)/$1/g;
             $expr =~ s/\^[xX]([[:xdigit:]]+)/oct( '0x' . $1 )/ge;
             $expr =~ s/\^[oO]([0-7]+)/oct( '0' . $1 )/ge;
             # Shift operator - n.b. only left shift supported here.
             $expr =~ s/\@/<</g;
 
-            # See if whe have a constant
-            my $tmp = $expr;
-            $tmp =~ s/\s+//g;
-
-            # Remove any paired ()
-            1 while( $tmp =~ s/^\((.*)\)\s*$/$1/ );
-
-            if( $tmp =~ /^\d+$/ ) {
-                my $val = 0 + $tmp;
-                my( undef, $facid, $facname, $factype, $id ) =
-                    $symname =~ /^(((\w+?)([\$]?))_(\w+))$/;
-
-                $factype ||= '';
-                if( $id eq 'FACILITY' ) {
-                    $symtab{fac}{name}{$facid} = $val;
-                    $symtab{fac}{num}{$val} = $facid;
-                } else {
-                    $symtab{name}{$symname}{val} = $val;
-
-                    my $msgno = $val & 0x0FFFFFF8;
-                    $symtab{msgno}{$val}{exact} = $symname;
-                    $symtab{msgno}{$msgno}{default}{sev} = $val & 0x7;
-                    $symtab{msgno}{$msgno}{default}{sym} = $symname;
-                    if( defined $facid ) {
-                        $symtab{msgno}{$msgno}{default}{fac} = $facid;
-                        $symtab{msgno}{$msgno}{default}{ft} = $factype;
-                    }
-                }
+            my $constant = $expr;
+            $constant =~ s/^\s+|\s+$//g;
+            1 while $constant =~ s/^\(\s*(.*?)\s*\)$/$1/;
+            if( $constant =~ /^\d+$/ ) {
+                # A simple value may supply the name/severity of a later dump record.
+                delete $symtab{literals}{$symname};
+                store_literal( $symname, 0 + $constant, $at );
             } else {
-                $symtab{literals}{uc $symname}{expr} = $expr;
-                $symtab{literals}{uc $symname}{oe} = $oe;
-                $symtab{literals}{uc $symname}{at} = $at;
+                $symtab{literals}{$symname} = { expr => $expr, at => $at };
             }
             next;
         }
@@ -418,11 +345,7 @@ do {
 
         if( s/^\s*(\w+)\s+<([^>]+)>\s*(.*)$// ||
             s/^\s*(\w+)\s+"([^"]+)"\s*(.*)$// ) {
-            if( $nextmsgno > 4096 ) {
-                undef $facname;
-                printf STDERR ("Message number $nextmsgno too big $at");
-                next;
-            }
+            fail( "Message number $nextmsgno too big $at" ) if $nextmsgno > 4095;
             $msgno = ($nextmsgno << 3) | ($facno << 16) | (!$sharedfac << 15);
             $nextmsgno = (($msgno & 0x7FF8) >> 3) +1;
             $symname = uc $1;
@@ -460,7 +383,7 @@ do {
         # Assign message ID, which is the symbol name unless /IDENT specified
 
         $id = $symname;
-        if( $mods =~ s,/IDENT(?:IFICATION)?[=:](\S+),,i ) {
+        if( $mods =~ s,/IDENT(?:IFICATION)?[=:]([^\s/]+),,i ) {
             $id = $1;
         }
 
@@ -477,28 +400,20 @@ do {
         $fao = 0;
         if( $mods =~ s,/FAO(?:_COUNT)?[=:]([^\s/]+),,i ) {
             $fao = decodenum( $1, '/FAO_COUNT' );
-            unless( defined $fao ) {
-                undef $facname;
-                next;
-            }
         }
 
         # Catch any unimplemented or unrecognized qualifiers
 
         $mods =~ s/^\s+//g;
         $mods =~ s/\s*!.*$//;
-        $mods = s/\s+$//g;
+        $mods =~ s/\s+$//;
 
         if( length $mods ) {
-            printf STDERR ("Unrecognized content '$mods' in message definition $at");
-            undef $facname;
-            next;
+            fail( "Unrecognized content '$mods' in message definition $at" );
         }
 
         if( !defined $msgsev ) {
-            print STDERR ( "No .SEVERITY or /<severity> found for message $symname $at" );
-            undef $facname;
-            next;
+            fail( "No .SEVERITY or /<severity> found for message $at" );
         }
 
         $msgno |= 0+$msgsev;
@@ -525,12 +440,12 @@ do {
 
         if( !defined $symname ) {
             if( !defined( $id ) ) {
-                print STDERR ( "Neither symbol nor id found in $_ in $facname at line $.\n" );
-                undef $facname;
-                next;
+                fail( "Neither symbol nor id found for $facname $at" );
             }
             $symname = $facid . '_' . $id;
         }
+
+        ($id) = $symname =~ /^[^_]+_(.+)$/ unless defined $id;
 
         # Ignore handles the wierd cases of message codes without text
         # aliased to numbers that have text.  SS$_WASSET is the classic.
@@ -609,7 +524,7 @@ do {
 
             # Character expansion
 
-            $text =~ s/!(\d+)?\*(.)/defined $1? ($2 x $1) : $1/ge;
+            $text =~ s/!(\d+)?\*(.)/$2 x (defined $1 ? $1 : 1)/ge;
 
             # Special items: Date, Time, plural, UIC
             # The %% is because of the % substitution earlier
@@ -676,10 +591,10 @@ do {
         $symtab{msgno}{$msgno}{id} = $id;
     } # Each line of file
 
-    if( $in != \*STDIN ) {
-        close( $in );
+    fail( "Error reading $infile: $!\n" ) if $in->error;
+    if( $infile ne '-' ) {
+        close( $in ) or fail( "Error closing $infile: $!\n" );
         printf STDERR ("\n" ) unless( $opt_q );
-        undef $infile;
     }
 
     undef $facname;
@@ -687,7 +602,7 @@ do {
     $sharedfac = 0;
     $nextmsgno = 1;
     undef $defsev;
-} while( @ARGV );
+}
 
 # Decode Message language number
 # ^D - decimal
@@ -709,10 +624,9 @@ sub decodenum {
         return oct( '0' . $1);
     }
     if( $num =~ /^\s*(?:\^[dD])?0*([0-9]+)\s*(?:!.*)?$/ ) {
-        return 0+$num;
+        return 0+$1;
     }
-    printf STDERR ( "Unrecognized value for $thing $at" );
-    return undef;
+    fail( "Unrecognized value for $thing $at" );
 }
 
 sub msgsort { # Increasing group shared, then severity, msg # within group
@@ -720,86 +634,121 @@ sub msgsort { # Increasing group shared, then severity, msg # within group
         ($a & 0x8000) <=> ($b & 0x8000) ||
         ($b & 1)      <=> ($a & 1)  ||
         ($a & 6)      <=> ($b & 6)  ||
-        ($a & 0xFFF8) <=> ($b & 0xFFF8);
+        ($a & 0xFFF8) <=> ($b & 0xFFF8) || $a <=> $b;
 }
 
-# Resolve literal expressions
-#
-# This isn't a full implementation of the VMS message language.
-# The more important points:
-#   No right shift (- @)
-#   Perl precedence - and Perl operators illegal in Message accepted
-#   No multiple assignments/directive or default values
-# This is intended to be just enough to allow expressions of
-# the form ( (foo$_facility@16) + SHR$_bar + 4
-# to enable defining symbols so shared messages can be used.
-
-sub symval {
-    my( $v, $pass ) = @_;
-
-    if( $v =~ /^\d+$/ ) {
-        return 0+$v;
+# Constants must be available immediately when the next input is a VMS dump.
+sub store_literal {
+    my( $name, $value, $where ) = @_;
+    my( $facility, $id ) = $name =~ /^(\w+?\$?)_(\w+)$/;
+    defined $id or fail( "Invalid literal name $name $where" );
+    if( $id eq 'FACILITY' ) {
+        $symtab{fac}{name}{$facility} = $value;
+        $symtab{fac}{num}{$value} = $facility;
+        return;
     }
-
-    if( exists $symtab{name}{$v} &&
-        exists $symtab{name}{$v}{val} ) {
-        return $symtab{name}{$v}{val};
-    }
-
-    if( $v =~ /^([^_]+)_FACILITY$/ && exists $symtab{fac}{name}{$1} ) {
-        return $symtab{fac}{name}{$1};
-    }
-
-    return $v if( $pass < 2 );
-
-    return "Undef";
+    $symtab{name}{$name}{val} = $value;
+    $symtab{msgno}{$value}{exact} = $name;
+    my $default = $symtab{msgno}{$value & 0x0FFFFFF8}{default} //= {};
+    @{$default}{qw/sev sym fac ft/} = ($value & 7, $name, $facility, $facility =~ /\$$/ ? '$' : '');
 }
 
-for( my $pass = 1; $pass <= 2; $pass++ ) {
-    foreach my $symname (keys%{$symtab{literals}}) {
-        my( $expr, $oe, $at ) = @{$symtab{literals}{$symname}}{qw/expr oe at/};
+# Resolve the arithmetic subset used for shared condition codes. Parse the
+# tokens directly so a literal expression never becomes Perl source code.
+my %precedence = ( '<<' => 1, '+' => 2, '-' => 2, '*' => 3, '/' => 3 );
+sub literal_value {
+    my( $tokens, $level, $where ) = @_;
+    my $token = shift @$tokens // '';
+    my $value;
+    if( $token =~ /^-?\d+(?:\.\d+)?$/ ) {
+        $value = 0 + $token;
+    } elsif( $token eq '(' ) {
+        $value = literal_value( $tokens, 1, $where );
+        (shift @$tokens // '') eq ')' or fail( "Missing ')' in literal $where" );
+    } elsif( $token eq '+' || $token eq '-' ) {
+        $value = literal_value( $tokens, 4, $where );
+        $value = -$value if $token eq '-';
+    } else {
+        fail( "Invalid literal operand '$token' $where" );
+    }
+    while( @$tokens && ($precedence{$tokens->[0]} // 0) >= $level ) {
+        my $op = shift @$tokens;
+        my $rhs = literal_value( $tokens, $precedence{$op} + 1, $where );
+        if    ( $op eq '+' ) { $value += $rhs; }
+        elsif ( $op eq '-' ) { $value -= $rhs; }
+        elsif ( $op eq '*' ) { $value *= $rhs; }
+        elsif ( $op eq '/' ) {
+            $rhs != 0 or fail( "Division by zero in literal $where" );
+            $value /= $rhs;
+        } else { $value <<= $rhs; }
+    }
+    return $value;
+}
 
-        $expr =~ s{\b([\$\w]+)\b}{symval($1, $pass)}gex;
-
-        if( $expr =~ m{[^()+*\@/\d\s-]} && $pass < 2 ) {
-            $symtab{literals}{$symname}{expr} = $expr;
-            next;
+my $pending = $symtab{literals};
+while( keys %$pending ) {
+    my $before = keys %$pending;
+    for my $name (sort keys %$pending) {
+        my( $expr, $where ) = @{$pending->{$name}}{qw/expr at/};
+        my @tokens = $expr =~ /([A-Z_][\w\$]*|\d+|<<|\S)/g;
+        my $missing;
+        for my $token (@tokens) {
+            next unless $token =~ /^[A-Z_]/;
+            my ($fac) = $token =~ /^([^_]+)_FACILITY$/;
+            my $value = defined $fac ? $symtab{fac}{name}{$fac}
+                : exists $symtab{name}{$token} ? $symtab{name}{$token}{val} : undef;
+            if( !defined $value ) { $missing = $token; last; }
+            $token = $value;
         }
+        if( defined $missing ) { $pending->{$name}{missing} = $missing; next; }
+        my $value = literal_value( \@tokens, 1, $where );
+        @tokens and fail( "Unexpected '$tokens[0]' in literal $where" );
+        store_literal( $name, $value, $where );
+        delete $pending->{$name};
+    }
+    if( keys(%$pending) == $before ) {
+        my ($name) = sort keys %$pending;
+        fail( "Unresolved literal $name depends on $pending->{$name}{missing} $pending->{$name}{at}" );
+    }
+}
 
-        if( $expr =~ /Undef/ ) {
-            chomp $at;
-            printf STDERR ( "Undefined symbol in expression $at: $oe => $expr\n" );
-        } else {
-            my $val = eval "$expr";
-            if( $@ ) {
-                chomp $at;
-                printf STDERR ( "Unable to evaluate expression $at: $oe => $expr: $@\n" );
-            } else {
-                my( undef, $facid, $facname, $factype, $id ) =
-                    $symname =~ /^(((\w+?)([\$]?))_(\w+))$/;
-                $factype ||= '';
-                unless( defined $id ) {
-                    print STDERR ( "$symname can't be parsed (should be facility$?_id) $at" );
-                    next;
-                }
-                if( $id eq 'FACILITY' ) {
-                    $symtab{fac}{name}{$facid} = $val;
-                    $symtab{fac}{num}{$val} = $facid;
-                } else {
-                    $symtab{name}{$symname}{val} = $val;
-
-                    my $msgno = $val & 0x0FFFFFF8;
-                    $symtab{msgno}{$val}{exact} = $symname;
-                    $symtab{msgno}{$msgno}{default}{sev} = $val & 0x7;
-                    $symtab{msgno}{$msgno}{default}{sym} = $symname;
-                    if( defined $facid ) {
-                        $symtab{msgno}{$msgno}{default}{fac} = $facid;
-                        $symtab{msgno}{$msgno}{default}{ft} = $factype;
-                    }
-                }
+# Publish a named file only after all inputs and output have succeeded.
+# The temporary is on the output volume and is removed on failure.
+if( $outname eq '-' ) {
+    $out = \*STDOUT;
+} else {
+    -d $outname and fail( "Output is a directory: $outname\n" );
+    $out = eval { File::Temp->new( DIR => dirname($outname), UNLINK => 1 ) }
+        or fail( "Can't create output for $outname: $@" );
+    if( $^O eq 'MSWin32' ) {
+        binmode( $out, ':crlf' ) or fail( "Can't set text mode for $outname: $!\n" );
+    } else {
+        my $mode = -f $outname ? (stat $outname)[2] & 0777 : 0666 & ~umask;
+        chmod( $mode, $out->filename ) or fail( "Can't set permissions for $outname: $!\n" );
+    }
+}
+select $out;
+sub finish_output {
+    my $temp = $outname ne '-' ? $out->filename : undef;
+    !$out->error && close($out) or fail( "Error writing $outname: $!\n" );
+    if( defined $temp ) {
+        my $bak;
+        if( -f $outname && $opt_b ) {
+            $bak = "$outname.bak";
+            my $i = 0;
+            $bak = "$outname.bak." . ++$i while -e $bak || -l $bak;
+            rename( $outname, $bak ) or fail( "Can't back up $outname: $!\n" );
+            print STDERR "Saved $outname as $bak\n" unless $opt_q;
+        }
+        unless( rename( $temp, $outname ) ) {
+            my $error = "$!";
+            if( defined $bak && !-e $outname ) {
+                rename( $bak, $outname ) or fail( "Can't publish $outname ($error); backup is $bak: $!\n" );
             }
+            fail( "Can't publish $outname: $error\n" );
         }
     }
+    exit 0;
 }
 
 if( $opt_m ) {
@@ -838,13 +787,25 @@ HEADING
         $facname = $facid;
         $facname =~ s/\$$//;
 
+        my @aliases = sort grep { $explicit_literals{$_}{facility} eq $facid } keys %explicit_literals;
+        if( @aliases ) {
+            printf "\n        .FACILITY %s,%u%s\n", $facname, $facno & 0x7ff,
+                ($facno & 0x0800 ? '' : ' /SYSTEM');
+            for my $name (@aliases) {
+                printf "        .LITERAL %-20s = %s\n", $name, $explicit_literals{$name}{source};
+            }
+            print "        .END\n";
+        }
+
         $sharedfac = 100;
         $nextmsgno = 1;
         $lastsev = 99;
 
         foreach my $msgno (sort msgsort grep {
-            exists $symtab{msgno}{$_}{default}{fac} &&
-                $symtab{msgno}{$_}{default}{fac} eq $facid }
+            my $msg = $symtab{msgno}{$_};
+            defined $msg->{text} ? index($msg->{sym}, $facid . '_') == 0 :
+                defined $msg->{default}{fac} && $msg->{default}{fac} eq $facid &&
+                !exists $explicit_literals{$msg->{default}{sym}} }
                            keys %{ $symtab{msgno}}) {
 
             my $msg = $symtab{msgno}{$msgno};
@@ -866,6 +827,8 @@ HEADING
                 }
                 print( "\n" );
                 $sharedfac = $mshr;
+                $nextmsgno = 1;
+                $lastsev = 99;
                 $infac = 1;
             }
 
@@ -985,7 +948,7 @@ HEADING
         print ("\n" );
     } # each facility
 
-    exit;
+    finish_output();
 }
 
 # Output the header file in sections:
@@ -1127,7 +1090,7 @@ foreach my $symname (sort keys %{$symtab{name}}) {
 
 print( "#endif\n" );
 
-exit unless( $opt_t );
+finish_output() unless $opt_t;
 
 # Facility table
 
@@ -1185,4 +1148,4 @@ foreach my $msgno (sort msgsort keys %{$symtab{msgno}}) {
     }
 }
 print( "#endif\n" );
-exit;
+finish_output();

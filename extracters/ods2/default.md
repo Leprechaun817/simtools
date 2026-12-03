@@ -34,6 +34,7 @@
 { "MOUNT", UINT32_C(2143)},
 { "RENAME", UINT32_C(2144)},
 { "SEARCH", UINT32_C(2145)},
+{ "TYPE", UINT32_C(2146)},
 #endif
 #ifdef GENERATE_MSGTAB
 #undef GENERATE_MSGTAB
@@ -1183,7 +1184,7 @@
 { "PROTERR", "failed to set protection for %s", UINT32_C(0x085592C0), UINT32_C(1) },
 { "NOMATCH", "no local files match %s", UINT32_C(0x085592C8), UINT32_C(1) },
 { "NONAME", "no file name specified for output", UINT32_C(0x08559902), UINT32_C(0) },
-{ "NOMEM", "out of memory expanding %s", UINT32_C(0x08559F44), UINT32_C(0) },
+{ "NOMEM", "out of memory expanding %s", UINT32_C(0x08559F44), UINT32_C(1) },
 { "GLOBABT", "read error expanding %s", UINT32_C(0x08559F4C), UINT32_C(1) },
 { "GLOBERR", "unknown error %"PRIu32" processing %s", UINT32_C(0x08559F54), UINT32_C(2) },
 { "READY", "%s is open for output. Type lines of text ending with Enter", UINT32_C(0x08568C83), UINT32_C(1) },

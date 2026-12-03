@@ -40,9 +40,11 @@ places the runtime data here:
 The local installation is `../../bld/install/winlibs-x64/bin`; documentation
 and source license notices are under its `../share/doc/ods2` directory. Keep
 the help files beside the executable. The English build uses the repository's
-existing `default.md` and `ssdef.h`. Perl is not needed for this build. Updating
-translations or regenerating the message source tables is a separate upstream
-`message`/Perl workflow, not a step this preset silently performs.
+existing `default.md` and `ssdef.h`. To regenerate the definitions, translate
+messages, or build a catalog with an additional condition code, run the
+`windows-perl` preset from the `message-generator` directory.
+Its guide is `message-generator/README.windows.md`
+in the source tree and `share/doc/ods2-message/README.windows.md` in the installation.
 
 The observed imports are Windows system DLLs only: ods2 uses KERNEL32, msvcrt,
 RPCRT4 and SHLWAPI; makehelp uses KERNEL32, msvcrt and SHLWAPI; genmsg uses

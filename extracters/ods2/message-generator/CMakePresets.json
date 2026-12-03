@@ -1,0 +1,23 @@
+{
+  "version": 4,
+  "configurePresets": [{
+    "name": "windows-perl", "generator": "Ninja",
+    "binaryDir": "${sourceDir}/../../../bld/winlibs-x64/ods2-message",
+    "condition": {"type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows"},
+    "cacheVariables": {
+      "PERL_EXECUTABLE": "C:/StrawberryPerl64/perl/bin/perl.exe",
+      "Python3_EXECUTABLE": "C:/Program Files/Python315/python.exe",
+      "CMAKE_C_COMPILER": "C:/gcc-winlibs-x86_64/bin/gcc.exe",
+      "CMAKE_MAKE_PROGRAM": "C:/gcc-winlibs-x86_64/bin/ninja.exe",
+      "CMAKE_INSTALL_PREFIX": "${sourceDir}/../../../bld/install/winlibs-x64",
+      "CMAKE_BUILD_TYPE": "Release", "CMAKE_C_FLAGS_RELEASE": "-O2 -DNDEBUG",
+      "CMAKE_EXPORT_COMPILE_COMMANDS": true, "BUILD_TESTING": true
+    },
+    "environment": {"PATH": "C:/gcc-winlibs-x86_64/bin;$penv{PATH}"}
+  }],
+  "buildPresets": [{"name": "windows-perl", "configurePreset": "windows-perl", "jobs": 1}],
+  "testPresets": [{
+    "name": "windows-perl", "configurePreset": "windows-perl",
+    "output": {"outputOnFailure": true}, "execution": {"jobs": 1, "noTestsAction": "error"}
+  }]
+}

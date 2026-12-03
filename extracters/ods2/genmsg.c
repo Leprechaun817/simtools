@@ -30,7 +30,7 @@
  * ods2 set message en_us
  *
  * For translations:
- * message -br vms_messages_fr.msg fr_ca.msg fr_ca.mt
+ * message -bt vms_messages_fr.msg fr_ca.msg fr_ca.mt
  * cc genmsg '-DTABLEFILE="fr_ca.mt"' -o genmsg
  * genmsg fr_ca.mdf
  * rm -f genmsg
@@ -58,6 +58,8 @@
 #define SYSMSG_INTERNAL
 #include "sysmsg.h"
 
+/* A generated .mt supplies its own condition codes, including new messages. */
+#include TABLEFILE
 #include "ssdef.h"
 #include "stsdef.h"
 
@@ -126,6 +128,17 @@ struct VMSMSG vms2text[] = {
 #include TABLEFILE
 };
 
+static const size_t facility_count = sizeof(fac2text) / sizeof(fac2text[0]);
+static const size_t message_count = sizeof(vms2text) / sizeof(vms2text[0]);
+
+/* SHR and SS share facility zero. Give their on-disk rows a stable order. */
+static int catalog_faccmp( const void *a, const void *b ) {
+    const struct VMSFAC *fa = a, *fb = b;
+    int order = faccmp( a, b );
+    if( order ) return order;
+    return strcmp( fa->text ? fa->text : "", fb->text ? fb->text : "" );
+}
+
 static void putbyte( char c, size_t idx, char **buf, size_t *size );
 
 /******************************************************************* main() */
@@ -186,9 +199,9 @@ int main( int argc, char **argv ) {
         --argc; ++argv;
     }
 
-    qsort( fac2text, (uint32_t)(sizeof(fac2text)/sizeof(fac2text[0]))-1,
-           sizeof(fac2text[0]), &faccmp );
-    qsort( vms2text, (uint32_t)(sizeof(vms2text)/sizeof(vms2text[0])),
+    qsort( fac2text, facility_count,
+           sizeof(fac2text[0]), &catalog_faccmp );
+    qsort( vms2text, message_count,
            sizeof(vms2text[0]), &msgcmp );
 
     if( outname == NULL )
@@ -200,8 +213,8 @@ int main( int argc, char **argv ) {
 
     if( !quiet ) {
         fprintf( stderr, summary1, TABLEFILE,
-                 (uint32_t)(sizeof(fac2text)/sizeof(fac2text[0])) -1,
-                 (uint32_t)(sizeof(vms2text)/sizeof(vms2text[0])) );
+                 (uint32_t)facility_count,
+                 (uint32_t)message_count );
     }
 
     if( newh ) { /* Generate a new .h file for built-in defaults */
@@ -229,14 +242,14 @@ int main( int argc, char **argv ) {
         fprintf( ofp,
                  "#ifdef GENERATE_FACTAB\n"
                  "#undef GENERATE_FACTAB\n" );
-        for( i = 0; i < (uint32_t)(sizeof(fac2text)/sizeof(fac2text[0]))-1; i++ ) {
+        for( i = 0; i < facility_count; i++ ) {
             fprintf( ofp, facdatafmt, fac2text[i].text, fac2text[i].code );
         }
         fprintf( ofp,
                  "#endif\n"
                  "#ifdef GENERATE_MSGTAB\n"
                  "#undef GENERATE_MSGTAB\n" );
-        for( i = 0; i < (uint32_t)(sizeof(vms2text)/sizeof(vms2text[0])); i++ ) {
+        for( i = 0; i < message_count; i++ ) {
             char *p;
             size_t idx;
 
@@ -295,15 +308,15 @@ int main( int argc, char **argv ) {
      */
 
     fprintf( ofp, hdrrec,
-             (uint32_t)(sizeof(fac2text)/sizeof(fac2text[0])) -1,
-             (uint32_t)(sizeof(vms2text)/sizeof(vms2text[0])) );
+             (uint32_t)facility_count,
+             (uint32_t)message_count );
     fputc( '\0', ofp );
 
     /* Output each facility with its associated string.
      * Always produce an end-marker for the string.
      */
 
-    for( fp = fac2text; fp < fac2text + sizeof(fac2text)/sizeof(fac2text[0]) -1; fp++ ) {
+    for( fp = fac2text; fp < fac2text + facility_count; fp++ ) {
         fprintf( ofp, facrec, fp->code );
         if( fp->text )
             fprintf( ofp, "%s", fp->text );
@@ -313,7 +326,7 @@ int main( int argc, char **argv ) {
     /* Same for each message definition, but two strings.
      */
 
-    for( mp = vms2text; mp < vms2text + sizeof(vms2text)/sizeof(vms2text[0]); mp++ ) {
+    for( mp = vms2text; mp < vms2text + message_count; mp++ ) {
         fprintf( ofp, msgrec,
                  mp->code, mp->nargs );
         if( mp->ident )

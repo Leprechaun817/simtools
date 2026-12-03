@@ -155,7 +155,7 @@ NONAME            <no file name specified for output>
 	.SEVERITY SEVERE
 	.BASE 1000
 
-NOMEM         <out of memory expanding !AZ> /GAO=1
+NOMEM         <out of memory expanding !AZ> /FAO=1
 GLOBABT         <read error expanding !AZ> /FAO=1
 GLOBERR         <unknown error !UL processing !AZ> /FAO=2
 
