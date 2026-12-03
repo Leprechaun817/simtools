@@ -24,99 +24,89 @@
    in this Software without prior written authorization from Robert M Supnik.
 */
 
-#include <stddef.h>
-#include <stdlib.h>
-#include <stdio.h>
-#include <stdarg.h>
-#include <string.h>
+#include "../support/tape_convert.h"
+#include "../support/text_line.h"
 #include <ctype.h>
+#include <string.h>
 
-#define COMM_POS	56
+enum { COMMENT_COLUMN = 56 };
 
-int main (int argc, char *argv[])
+struct layout {
+    int in_comment;
+    int eight_column_indent;
+};
+
+static void spaces(FILE *out, size_t count)
 {
-int i, j, fill, itc, incomm, in8tab, ip, op;
-char *ppos, iline[256], oline[256], oname[256];
-FILE *ifile, *ofile;
+    while (count--)
+        fputc(' ', out);
+}
 
-if ((argc < 2) || (argv[0] == NULL)) {
-	printf ("Usage is: asc file [file...]\n");
-	exit (0);  }
+static void format_line(FILE *out, const char *line, void *context)
+{
+    struct layout *state = context;
+    const char *p = line;
+    size_t column = 0, leading_tabs = 0;
 
-for (i = 1; i < argc; i++) {
-	strcpy (oname, argv[i]);
-        if ((ppos = strrchr (oname, '.')))
-		strcpy (ppos, ".new");
-        else
-		strcat (oname, ".new");
-	ifile = fopen (argv[i], "ra");
-	if (ifile == NULL) {
-	    printf ("Error opening file: %s\n", argv[i]);
-	    exit (0);  }
-	ofile = fopen (oname, "wa");
-	if (ofile == NULL) {
-	    printf ("Error opening file: %s\n", oname);
-	    exit (0);  }
+    if (!state->in_comment) {
+        if (strncmp(line, "    ", 4) == 0)
+            state->eight_column_indent = 1;
+        else if (!isspace((unsigned char)*line) && *line != '#' && strncmp(line, "/*", 2) != 0)
+            state->eight_column_indent = 0;
 
-	printf ("Processing file %s\n", argv[i]);
-	for (incomm = in8tab = 0;;) {
-	    for (j = 0; j < 256; j++) iline[j] = oline[j] = 0;
-	    if (fgets (iline, 256, ifile) == NULL) break;
-	    ip = 0;
-	    if (!incomm) {
-		    if (strncmp (iline, "    ", 4) == 0) in8tab = 1;
-		    else if (!isspace (iline[0]) && (iline[0] != '#') && strncmp (iline, "/*", 2)) in8tab = 0;
-		    if ((strncmp (iline, "else {\t", 7) == 0) &&
-		        !isspace (iline[7])) {
-		        fputs ("else {\n", ofile);
-		        ip = 6;
-		        }
-		    else if ((strncmp (iline, "do {\t", 5) == 0) &&
-		        !isspace (iline[5])) {
-		        fputs ("do {\n", ofile);
-		        ip = 4;
-		        }
-		    }
-	    for (itc = op = 0; iline[ip]; ip++) {
-		    if (!incomm && (op == 0)) {
-		        if (iline[ip] == '\t') {
-			        itc++;
-			        continue;
-			        }
-		        else if (itc) {
-			        fill = (itc * 8) - (in8tab? 0: 4);
-			        while (fill--) oline[op++] = ' ';
-			        }
-		        }
-		    switch (iline[ip]) {
-		    case '/':
-		        if (!incomm && (iline[ip + 1] == '*')) {
-			    incomm = 1;
-			    if (ip != 0) {
-			        while (op < COMM_POS) oline[op++] = ' ';
-			        }
-			    }
-		        oline[op++] = iline[ip];
-		        break;
-		    case '*':
-		        if (incomm && (iline[ip + 1] == '/')) incomm = 0;
-		        oline[op++] = iline[ip];
-		        break;
-		    case '\t':
-		        fill = 8 - (op % 8);
-		        while (fill--) oline[op++] = ' ';
-		        break;
-		    case '\r':
-		        break;
-		    default:
-		        oline[op++] = iline[ip];
-		        break;
-		        }
-		    }
-	    if (op) fputs (oline, ofile);
-	    }
-	fclose (ifile);
-	fclose (ofile);
-	}
-return 0;
+        if (strncmp(line, "else {\t", 7) == 0 && !isspace((unsigned char)line[7])) {
+            fputs("else {\n", out);
+            p += 6;
+        } else if (strncmp(line, "do {\t", 5) == 0 && !isspace((unsigned char)line[5])) {
+            fputs("do {\n", out);
+            p += 4;
+        }
+    }
+
+    for (; *p; p++) {
+        if (!state->in_comment && column == 0) {
+            if (*p == '\t') {
+                leading_tabs++;
+                continue;
+            }
+            if (leading_tabs) {
+                column = leading_tabs * 8 - (state->eight_column_indent ? 0 : 4);
+                spaces(out, column);
+            }
+        }
+        if (*p == '/' && p[1] == '*' && !state->in_comment) {
+            state->in_comment = 1;
+            if (p != line && column < COMMENT_COLUMN) {
+                spaces(out, COMMENT_COLUMN - column);
+                column = COMMENT_COLUMN;
+            }
+        } else if (*p == '*' && p[1] == '/' && state->in_comment) {
+            state->in_comment = 0;
+        }
+
+        if (*p == '\t') {
+            size_t fill = 8 - column % 8;
+            spaces(out, fill);
+            column += fill;
+        } else if (*p != '\r') {
+            fputc((unsigned char)*p, out);
+            column++;
+        }
+    }
+}
+
+static int convert(const char *name, FILE *input, FILE *output, size_t unused)
+{
+    struct layout state = {0, 0};
+    (void)unused;
+    return filter_text_lines(name, input, output, &state, format_line);
+}
+
+int main(int argc, char **argv)
+{
+    if (argc < 2) {
+        fprintf(stderr, "Usage: indent file [file ...]\n");
+        return EXIT_FAILURE;
+    }
+    return convert_tape_files(argc - 1, argv + 1, ".new", 0, 0, convert);
 }
