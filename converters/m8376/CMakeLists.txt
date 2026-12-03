@@ -1,0 +1,3 @@
+cmake_minimum_required(VERSION 3.23)
+project(m8376 LANGUAGES C)
+include(../support/Converter.cmake)
