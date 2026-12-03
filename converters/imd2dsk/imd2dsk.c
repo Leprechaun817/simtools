@@ -46,6 +46,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include "../support/image_output.h"
 
 #if defined(_MSC_VER)
 #  define PACKED(...)                           \
@@ -138,9 +139,9 @@ static long x_skip_header(FILE* fp, const char* file)
         if (!isspace(ch))
             goto out;
         if (verbose >= VERBOSE_HEADER) {
-            char timebuf[80];
-            strftime(timebuf, sizeof(timebuf), "%d/%m/%Y %T", &tm);
-            printf("IMD %d.%d: %s\n", major, minor, timebuf);
+            printf("IMD %d.%d: %02d/%02d/%04d %02d:%02d:%02d\n", major, minor,
+                   tm.tm_mday, tm.tm_mon + 1, tm.tm_year + 1900,
+                   tm.tm_hour, tm.tm_min, tm.tm_sec);
         }
         for (;;) {
             ch = fgetc(fp);
@@ -185,6 +186,7 @@ static uint2 x_sector_size(uint1 ssize)
 
 static int/*bool*/ x_skip_sector(FILE* fp, uint2 ssize)
 {
+    uint1 data[SECTOR_SIZE_MAX];
     int ch = fgetc(fp);
     if (ch == EOF)
         return 0/*false*/;
@@ -192,7 +194,8 @@ static int/*bool*/ x_skip_sector(FILE* fp, uint2 ssize)
         return 0/*false*/;
     if (!ch)
         return 1/*true*/;
-    return fseek(fp, ch & 1 ? ssize : 1, SEEK_CUR) == 0 ? 1/*T*/ : 0/*F*/;
+    size_t bytes = ch & 1 ? ssize : 1;
+    return fread(data, 1, bytes, fp) == bytes;
 }
 
 
@@ -213,6 +216,7 @@ static int no_maps = 0;         /* =1 no cyl/head maps; =2 no sector maps, eithe
 static int max_sect = 0;
 static int zero_sect = 0;
 static int one_based = 1;
+static int max_mapped_cyl = 0, max_mapped_head = 0;
 
 
 /* Scan the file, set up disk params and return the number of tracks found */
@@ -224,13 +228,14 @@ static int x_scan_tracks(FILE* fp, const char* file)
 
     for (track = 0; ; ++track) {
         struct S_IMDTrkHdr hdr;
-        uint2* stable;
+        uint1 sizes[2 * 255];
         uint2 ssize;
         long skip;
         int n;
 
-        if (fread(&hdr, sizeof(hdr), 1, fp) != 1) {
-            if (feof(fp)  &&  track)
+        size_t got = fread(&hdr, 1, sizeof(hdr), fp);
+        if (got != sizeof(hdr)) {
+            if (got == 0 && feof(fp) && !ferror(fp) && track)
                 break;
             problem = "File read error";
             goto out;
@@ -265,7 +270,7 @@ static int x_scan_tracks(FILE* fp, const char* file)
             goto out;
         }
         if (heads <= n)
-            heads++;
+            heads = n + 1;
         if (cyls <= hdr.cyl)
             cyls  = hdr.cyl + 1;
         if (!hdr.nsect)
@@ -289,28 +294,34 @@ static int x_scan_tracks(FILE* fp, const char* file)
             skip = 0;
         } else
             skip = hdr.nsect;
-        if (hdr.head & SECTOR_CYL_MAP)
-            skip += hdr.nsect;
-        if (hdr.head & SECTOR_HEAD_MAP)
-            skip += hdr.nsect;
         if (skip  &&  fseek(fp, skip, SEEK_CUR) != 0) {
             problem = "File positioning error";
             goto out;
         }
-        if (ssize == SECTOR_SIZE_TBL) {
-            if (!(stable = (uint2*) malloc(sizeof(*stable) * hdr.nsect))) {
-                problem = "Cannot allocate for sector size table";
-                goto out;
+        /* Check map bounds after the complete physical geometry is known,
+         * before opening an existing destination for replacement. */
+        for (int flag = SECTOR_CYL_MAP; flag >= SECTOR_HEAD_MAP; flag >>= 1) {
+            if (hdr.head & flag) {
+                uint1 values[256];
+                if (fread(values, 1, hdr.nsect, fp) != hdr.nsect) {
+                    problem = "Cannot read cylinder/head map";
+                    goto out;
+                }
+                if (!no_maps) {
+                    int *maximum = flag == SECTOR_CYL_MAP ? &max_mapped_cyl : &max_mapped_head;
+                    for (n = 0; n < hdr.nsect; ++n)
+                        if (values[n] > *maximum)
+                            *maximum = values[n];
+                }
             }
-            if (fread(stable, sizeof(*stable), hdr.nsect, fp) != hdr.nsect) {
-                problem = "Cannot read sector size table";
-                goto out;
-            }
-        } else
-            stable = 0;
+        }
+        if (hdr.ssize == SECTOR_SIZE_TBL && fread(sizes, 2, hdr.nsect, fp) != hdr.nsect) {
+            problem = "Cannot read sector size table";
+            goto out;
+        }
         for (n = 0;  n < hdr.nsect;  ++n) {
-            if (stable) {
-                ssize = stable[n];
+            if (hdr.ssize == SECTOR_SIZE_TBL) {
+                ssize = (uint2)(sizes[2*n] | ((uint2)sizes[2*n + 1] << 8));
                 if (!ssize  ||  (ssize & (ssize - 1))  ||  ssize > SECTOR_SIZE_MAX) {
                     sprintf(buf, "Invalid sector size %hu in sector %d",
                             ssize, n + 1);
@@ -333,8 +344,6 @@ static int x_scan_tracks(FILE* fp, const char* file)
                 break;
             }
         }
-        if (stable)
-            free(stable);
         if (n < hdr.nsect) {
             assert(problem);
             goto out;
@@ -559,15 +568,6 @@ static void usage(const char* prog)
 }
 
 
-#if    defined(__CYGWIN__)
-#  define _stricmp  strcasecmp
-#elif !defined(_MSC_VER)
-#  define _stricmp  strcmp
-#else
-#  define  strcmp  _strcmp
-#endif
-
-
 int main(int argc, char* argv[])
 {
     const char* infile;
@@ -576,6 +576,7 @@ int main(int argc, char* argv[])
     FILE* in;
     FILE* out;
     long pos;
+    int filler_given = 0;
 
     p = 1;
     if (argc > 1) {
@@ -586,11 +587,16 @@ int main(int argc, char* argv[])
             }
             if (strcmp(argv[p], "-c") == 0) {
                 char* end;
+                long value;
                 errno = 0;
-                if (sector_filler  ||  !argv[++p]  ||
-                    !(sector_filler = strtol(argv[p], &end, 0))  ||  errno  ||  *end) {
+                if (filler_given || !argv[++p])
+                    usage(argv[0]);
+                value = strtol(argv[p], &end, 0);
+                if (end == argv[p] || *end || errno || value < 0 || value > 255) {
                     usage(argv[0]);
                 }
+                sector_filler = (uint1)value;
+                filler_given = 1;
                 continue;
             }
             if (strcmp(argv[p], "-i") != 0)
@@ -604,7 +610,7 @@ int main(int argc, char* argv[])
         ++p;
     if (argc < 3
         ||  !(infile = argv[p++])  ||  !(outfile = argv[p++])  ||  argv[p]
-        ||  _stricmp(infile, outfile) == 0) {
+        ||  strcmp(infile, outfile) == 0) {
         usage(argv[0]);
     }
 
@@ -630,8 +636,13 @@ int main(int argc, char* argv[])
         return EXIT_FAILURE;
     }
 
-    if (zero_sect > (tracks >> 2)  &&  max_sect < sectors)
+    if (zero_sect && max_sect < sectors)
         one_based = 0;
+    if (max_mapped_cyl >= cyls || max_mapped_head >= heads ||
+        (zero_sect && one_based) || max_sect >= sectors + one_based) {
+        fprintf(stderr, "%s: Mapped address outside disk geometry\n", infile);
+        return EXIT_FAILURE;
+    }
     if (verbose >= VERBOSE_SUMMARY) {
         fprintf(stderr, "%s: CHS = %d/%d/%d; Sector size = %d%s\n",
                 infile, cyls, heads, sectors, sector_size,
@@ -650,7 +661,7 @@ int main(int argc, char* argv[])
         return EXIT_FAILURE;
     }
 
-    if (!(out = fopen(outfile, "wb"))) {
+    if (!(out = image_open_output(in, outfile))) {
         perror(outfile);
         return EXIT_FAILURE;
     }
@@ -660,8 +671,7 @@ int main(int argc, char* argv[])
             return EXIT_FAILURE;
     }
 
-    if (sector_filler)
-        memset(sector, sector_filler, sector_size);
+    memset(sector, sector_filler, sector_size);
     for (p = 0;  p < q;  p += 8) {
         int k, n = p >> 3;
         if (map[n] == (1 << 8) - 1)
@@ -679,12 +689,13 @@ int main(int argc, char* argv[])
             S += one_based;
             fprintf(stderr, "%s: WARNING -- Sector not stored: %d/%d/%d\n",
                     outfile, C, H, S);
-            if (sector_filler) {
+            if (sector_filler || (p | k) == q - 1) {
                 long da = DA(C, H, S);
                 assert(0 <= da  &&  da < cyls * heads * sectors);
                 if (fseek(out, DA_OFFSET(da), SEEK_SET) != 0
                     ||  fwrite(sector, sector_size, 1, out) != 1) {
                     fprintf(stderr, "%s: Error writing sector filler\n", outfile);
+                    return EXIT_FAILURE;
                 }
             }
         }
