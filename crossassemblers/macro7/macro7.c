@@ -8,10 +8,10 @@
 /* Purpose:  A 2 pass PDP-7 assembler.                                 */
 /*                                                                            */
 /* NAME                                                                       */
-/*    macro8x - a PDP-7 assembler.                               */
+/*    macro7 - a PDP-7 assembler.                               */
 /*                                                                            */
 /* SYNOPSIS:                                                                  */
-/*    macro7 [ -d -p -m -r -x ] inputfile inputfile...                        */
+/*    macro7 [ -d -p -m -x ] inputfile inputfile...                        */
 /*                                                                            */
 /* DESCRIPTION                                                                */
 /*    This is a cross-assembler to for PDP-7 assembly language programs.      */
@@ -105,6 +105,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../asm_io.h"
 
 #define LINELEN              96
 #define LIST_LINES_PER_PAGE  60         /* Includes 3 line page header.       */
@@ -125,7 +126,7 @@
 #define OP_CODE        0740000
 
 /* Macro to get the number of elements in an array.                           */
-#define DIM(a) (sizeof(a)/sizeof(a[0]))
+#define DIM(a) ((int)(sizeof(a)/sizeof(a[0])))
 
 /* Macro to get the address plus one of the end of an array.                  */
 #define BEYOND(a) ((a) + DIM(A))
@@ -261,7 +262,7 @@ void    getArgs( int argc, char *argv[] );
 SYM_T  *getExpr( void );
 WORD32  getExprs( void );
 WORD32  incrementClc( void );
-WORD32  insertLiteral( LPOOL_T *pool, WORD32 pool_page, WORD32 value );
+WORD32  insertLiteral( LPOOL_T *pool, WORD32 value );
 char   *lexemeToName( char *name, WORD32 from, WORD32 term );
 void    listLine( void );
 SYM_T  *lookup( char *name );
@@ -291,7 +292,11 @@ void    topOfForm( char *title, char *sub_title );
 
 /* Table of pseudo-ops (directives) which are used to setup the symbol        */
 /* table on startup and when the EXPUNGE pseudo-op is executed.               */
-SYM_T pseudo[] =
+static struct opcode_entry {
+  SYMTYP type;
+  char name[SYMLEN];
+  WORD32 val;
+} pseudo[] =
 {
   { PSEUDO, "DECIMA", DECIMAL },    /* Read literal constants in base 10.     */
   { PSEUDO, "DEFINE", DEFINE  },    /* Define macro.                          */
@@ -314,7 +319,7 @@ SYM_T pseudo[] =
 /* inserted as desired into the initial table.                                */
 #define DAC 0040000
 #define JMP 0600000
-SYM_T permanent_symbols[] =
+static struct opcode_entry permanent_symbols[] =
 {
   /* Memory Reference Instructions                                            */
   { MRIFIX, "CAL",    0000000 },
@@ -594,9 +599,9 @@ WORD32  start_addr;             /* Saved start address.                       */
 BOOL    symtab_print;           /* Print symbol table flag                    */
 BOOL    xref;
 
-SYM_T   sym_eval = { DEFINED, "", 0 };       /* Value holder for eval()       */
-SYM_T   sym_getexpr = { DEFINED, "", 0 };    /* Value holder for getexpr()    */
-SYM_T   sym_undefined = { UNDEFINED, "", 0 };/* Symbol Table Terminator       */
+SYM_T   sym_eval = { .type = DEFINED };       /* Value holder for eval()       */
+SYM_T   sym_getexpr = { .type = DEFINED };    /* Value holder for getexpr()    */
+SYM_T   sym_undefined = { .type = UNDEFINED };/* Symbol Table Terminator       */
 
 
 /******************************************************************************/
@@ -632,7 +637,7 @@ int main( int argc, char *argv[] )
 
   /* Setup the error file in case symbol table overflows while installing the */
   /* permanent symbols.                                                       */
-  errorfile = fopen( errorpathname, "w" );
+  errorfile = asm_open(errorpathname, "w");
   errors = 0;
   save_error_count = 0;
   pass = 0;             /* This is required for symbol table initialization.  */
@@ -641,7 +646,7 @@ int main( int argc, char *argv[] )
   if( symtab == NULL )
   {
     fprintf( stderr, "Could not allocate memory for symbol table.\n");
-    exit( -1 );
+    exit( 1 );
   }
 
   /* Place end marker in symbol table.                                        */
@@ -675,11 +680,11 @@ int main( int argc, char *argv[] )
   errors_pass_1 = errors;
 
   /* Set up for pass two                                                      */
-  errorfile = fopen( errorpathname, "w" );
-  objectfile = fopen( objectpathname, "wb" );
+  /* Keep pass-one diagnostics alongside those from pass two. */
+  objectfile = asm_begin_object(objectpathname);
   objectsave = objectfile;
 
-  listfile = fopen( listpathname, "w" );
+  listfile = asm_open(listpathname, "w");
   listsave = listfile;
 
   punchLeader( 0 );
@@ -701,6 +706,7 @@ int main( int argc, char *argv[] )
     }
     /* Allocate the necessary space.                                          */
     xreftab = (WORD32 *) malloc( sizeof( WORD32 ) * space );
+    if (!xreftab) { perror("cross-reference table"); exit(1); }
 
     /* Clear the cross reference space.                                       */
     for( ix = 0; ix < space; ix++ )
@@ -750,15 +756,14 @@ int main( int argc, char *argv[] )
     printCrossReference();
   }
 
-  fclose( objectfile );
-  fclose( listfile );
-  fclose( errorfile );
+  asm_close(listfile, listpathname);
+  asm_close(errorfile, errorpathname);
   if( errors == 0 && errors_pass_1 == 0 )
   {
     remove( errorpathname );
   }
 
-  return( errors != 0 );
+  return asm_end_object(errors != 0 || errors_pass_1 != 0);
 } /* main()                                                                   */
 
 /******************************************************************************/
@@ -818,7 +823,7 @@ void getArgs( int argc, char *argv[] )
           fprintf( stderr, " -p -- output permanent symbols to file\n" );
           fprintf( stderr, " -x -- output cross reference to file\n" );
           fflush( stderr );
-          exit( -1 );
+          exit( 1 );
         } /* end switch                                                       */
       } /* end for                                                            */
     }
@@ -833,38 +838,17 @@ void getArgs( int argc, char *argv[] )
   if( pathname == NULL )
   {
     fprintf( stderr, "%s:  no input file specified\n", argv[0] );
-    exit( -1 );
+    exit( 1 );
   }
 
   len = strlen( pathname );
   if( len > NAMELEN - 5 )
   {
     fprintf( stderr, "%s: pathname \"%s\" too long\n", argv[0], pathname );
-    exit( -1 );
+    exit( 1 );
   }
 
-  /* Now make the pathnames                                                   */
-  /* Find last '.', if it exists.                                             */
-  jx = len - 1;
-  while( pathname[jx] != '.'  && pathname[jx] != '/'
-      && pathname[jx] != '\\' && jx >= 0 )
-  {
-    jx--;
-  }
-
-  switch( pathname[jx] )
-  {
-  case '.':
-    break;
-
-  case '/':
-  case '\\':
-    jx = len;
-    break;
-
-  default:
-    break;
-  }
+  jx = (int)asm_stem_length(pathname);
 
   /* Add the pathname extensions.                                             */
   strncpy( objectpathname, pathname, jx );
@@ -883,19 +867,10 @@ void getArgs( int argc, char *argv[] )
   permpathname[jx] = '\0';
   strcat( permpathname, ".prm" );
 
-  /* Extract the filename from the path.                                      */
-  if( isalpha( pathname[0] ) && pathname[1] == ':' && pathname[2] != '\\' )
-  {
-    pathname[1] = '\\';         /* MS-DOS style pathname                      */
-  }
-
-  jx = len - 1;
-  while( pathname[jx] != '/' && pathname[jx] != '\\' && jx >= 0 )
-  {
-    jx--;
-  }
-  strcpy( filename, &pathname[jx + 1] );
-
+  strcpy(filename, asm_leaf(pathname));
+  const char *outputs[] = { objectpathname, listpathname, print_permanent_symbols ? permpathname : NULL, errorpathname };
+  for (ix = filix_start; ix < argc; ++ix)
+    asm_check_input(argv[ix], outputs, DIM(outputs));
 } /* getArgs()                                                                */
 
 
@@ -929,6 +904,7 @@ void onePass()
     if ( mac_bodies[ix] )
     {
       free( mac_bodies[ix] );
+      mac_bodies[ix] = NULL;
     }
   }
   cp.error = FALSE;
@@ -947,7 +923,7 @@ void onePass()
   {
     fprintf( stderr, "%s: cannot open \"%s\"\n", save_argv[0],
       save_argv[filix_curr] );
-    exit( -1 );
+    exit( 1 );
   }
 
   while( TRUE )
@@ -1172,7 +1148,7 @@ WORD32 getExprs()
             /* Now fix off page reference.                                  */
             /* Search current page literal pool for needed value.           */
             /* Set Indirect                                                 */
-            value += ( INDIRECT_BIT | insertLiteral( &cp, clc, temp & 077777));
+            value += ( INDIRECT_BIT | insertLiteral( &cp, temp & 077777));
             indirect_generated = TRUE;
           }
         }
@@ -1438,7 +1414,7 @@ SYM_T *eval()
         /* errorMessage( "parens", NULL );                                    */
       }
 
-      loc = insertLiteral( &cp, clc, val );
+      loc = insertLiteral( &cp, val );
       sym_eval.val = loc + ( clc & 060000 );
       return( &sym_eval );
 
@@ -1544,10 +1520,14 @@ void readLine()
       if( islower( mc ))        /* Encoded argument number?                   */
       {
         ix = mc - 'a';          /* Convert to index.                          */
-        if( iy = mac_arg_pos[ix] )
+        iy = mac_arg_pos[ix];
+        if (iy != 0)
         {
           do                    /* Copy argument string.                      */
             {
+              if (maxcc >= (int)sizeof(line) - 1) {
+                fprintf(stderr, "expanded macro line too long\n"); exit(1);
+              }
               line[maxcc++] = mac_line[iy++];
             } while(( mac_line[iy] != ',' ) && ( !is_blank( mac_line[iy] )) &&
                     ( !isdone( mac_line[iy] )));
@@ -1555,7 +1535,10 @@ void readLine()
       }
       else                      /* Ordinary character, just copy.             */
       {
-      line[maxcc++] = mc;
+      if (maxcc >= (int)sizeof(line) - 1) {
+                fprintf(stderr, "expanded macro line too long\n"); exit(1);
+              }
+              line[maxcc++] = mc;
       }
     } while( !isend( mc ));
     line[maxcc] = '\0';
@@ -1568,6 +1551,7 @@ void readLine()
 READ_LINE:
   if(( fgets( inpline, LINELEN - 1, infile )) == NULL )
   {
+    if (ferror(infile)) { perror(save_argv[filix_curr]); exit(1); }
     filix_curr++;                   /* Advance to next file.                  */
     if( filix_curr < save_argc )    /* More files?                            */
     {
@@ -1576,13 +1560,16 @@ READ_LINE:
       {
         fprintf( stderr, "%s: cannot open \"%s\"\n", save_argv[0],
           save_argv[filix_curr] );
-        exit( -1 );
+        exit( 1 );
       }
       goto READ_LINE;
     }
     else
     {
       end_of_input = TRUE;
+      line[0] = 0;
+      maxcc = 0;
+      return;
     }
   }
 
@@ -1602,7 +1589,7 @@ READ_LINE:
   line[iy] = '\0';
 
   /* If the line is terminated by CR-LF, remove, the CR.                      */
-  if( line[iy - 2] == '\r' )
+  if( iy >= 2 && line[iy - 2] == '\r' )
   {
     iy--;
     line[iy - 1] = line[iy - 0];
@@ -1644,7 +1631,7 @@ void printPageBreak()
     if( !list_title_set )
     {
       strcpy( list_title, line );
-      if( list_title[strlen(list_title) - 1] == '\n' )
+      if( list_title[0] && list_title[strlen(list_title) - 1] == '\n' )
       {
         list_title[strlen(list_title) - 1] = '\0';
       }
@@ -1913,7 +1900,7 @@ void punchLiteralPool( LPOOL_T *p, WORD32 lpool_page )
 /*             Return the location of the value in the pool.                  */
 /*                                                                            */
 /******************************************************************************/
-WORD32 insertLiteral( LPOOL_T *p, WORD32 pool_page, WORD32 value )
+WORD32 insertLiteral( LPOOL_T *p, WORD32 value )
 {
   WORD32  ix;
 
@@ -1927,6 +1914,7 @@ WORD32 insertLiteral( LPOOL_T *p, WORD32 pool_page, WORD32 value )
   /* Check if value found in literal pool. If not, then insert value.         */
   if( ix < lit_loc )
   {
+    if (!lit_loc) { fprintf(stderr, "literal pool full\n"); exit(1); }
     lit_loc--;
     p->pool[lit_loc] = value;
     ix = lit_loc;
@@ -1946,7 +1934,7 @@ void printSymbolTable()
 {
   int    col;
   int    cx;
-  char  *fmt;
+
   int    ix;
   char   mark;
   int    page;
@@ -1976,16 +1964,7 @@ void printSymbolTable()
         /* Make sure that there is a symbol to be printed.                    */
         if( number_of_fixed_symbols <= cx && cx < symbol_top )
         {
-          switch( symtab[cx].type & LABEL )
-          {
-          case LABEL:
-            fmt = " %c%-6.6s %5.5o ";
-            break;
 
-          default:
-            fmt = " %c%-6.6s  %4.4o ";
-            break;
-          }
 
           switch( symtab[cx].type & ( DEFINED | REDEFINED ))
           {
@@ -2001,7 +1980,8 @@ void printSymbolTable()
             mark = ' ';
             break;
           }
-          fprintf( listfile, fmt, mark, symtab[cx].name, symtab[cx].val );
+          fprintf( listfile, (symtab[cx].type & LABEL) == LABEL ?
+                   " %c%-6.6s %5.5o " : " %c%-6.6s  %4.4o ", mark, symtab[cx].name, symtab[cx].val );
           ix++;
         }
       }
@@ -2056,7 +2036,7 @@ void printPermanentSymbolTable()
     }
   }
   fprintf( permfile, "/\n        FIXTAB\n" );
-  fclose( permfile );
+  asm_close(permfile, permpathname);
 } /* printPermanentSymbolTable()                                              */
 
 
@@ -2144,11 +2124,11 @@ void printCrossReference()
 /******************************************************************************/
 void topOfForm( char *title, char *sub_title )
 {
-  char temp[10];
+  char temp[32];
 
   list_pageno++;
-  strcpy( temp, s_page );
-  sprintf( temp, "%s %d", s_page, list_pageno );
+
+  snprintf( temp, sizeof(temp), "%s %d", s_page, list_pageno );
 
   /* Output a top of form if not the first page of the listing.               */
   if( list_pageno > 1 )
@@ -2893,7 +2873,7 @@ BOOL pseudoOperators( PSEUDO_T val )
       radix = 10;
   	  width = (getExpr())->val;     /* Get field width.                       */ 
       radix = radixprev;
-      if( (width <= 0) || ((width + pos) > 18) || (line[lexstart] != ':') )
+      if( (width <= 0) || (width > 18 - pos) || (line[lexstart] != ':') )
       {
         errorMessage( &illegal_vfd_value, lexstartsave );
       }
@@ -2901,9 +2881,8 @@ BOOL pseudoOperators( PSEUDO_T val )
       value = (getExpr())->val;     /* Get field value.                       */
       if( line[lexterm] == ',' ) cc++;
       nextLexeme();                 /* Advance to next field.                 */
-      pos = pos + width;
-	  if( pos <= 18 )
-	  {
+      if (width > 0 && width <= 18 - pos) {
+        pos += width;
         word = word | ((value & mask_tab[width]) << (18 - pos));
 	  }
     }
@@ -3019,14 +2998,14 @@ void errorLexeme( EMSG_T *mesg, WORD32 col )
 /******************************************************************************/
 void errorSymbol( EMSG_T *mesg, char *name, WORD32 col )
 {
-  char   linecol[12];
+  char   linecol[32];
   char  *s;
 
   if( pass == 2 )
   {
     s = ( name == NULL ) ? "" : name ;
     errors++;
-    sprintf( linecol, "(%d:%d)", lineno, col + 1 );
+    snprintf( linecol, sizeof(linecol), "(%d:%d)", lineno, col + 1 );
     fprintf( errorfile, "%s%-9s : error:  %s \"%s\" at Loc = %5.5o\n",
                                       filename, linecol, mesg->file, s, clc );
     saveError( mesg->list, col );
@@ -3044,12 +3023,12 @@ void errorSymbol( EMSG_T *mesg, char *name, WORD32 col )
 /******************************************************************************/
 void errorMessage( EMSG_T *mesg, WORD32 col )
 {
-  char   linecol[12];
+  char   linecol[32];
 
   if( pass == 2 )
   {
     errors++;
-    sprintf( linecol, "(%d:%d)", lineno, col + 1 );
+    snprintf( linecol, sizeof(linecol), "(%d:%d)", lineno, col + 1 );
     fprintf( errorfile, "%s%-9s : error:  %s at Loc = %5.5o\n",
                                          filename, linecol, mesg->file, clc );
     saveError( mesg->list, col );
