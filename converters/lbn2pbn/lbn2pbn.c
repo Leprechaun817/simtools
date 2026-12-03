@@ -39,20 +39,29 @@
  *
  */
 
+#ifndef _WIN32
+#define _FILE_OFFSET_BITS 64
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include <getopt.h>
+#include <inttypes.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../support/image_output.h"
 
 #define SECTOR_MIN_SIZE 128
 #define SECTOR_MAX_SIZE 512
 
 
-inline
-static size_t filesize(FILE* fp)
-{
-    return fseek(fp, 0, SEEK_END) != 0 ? -1L : ftell(fp);
-}
+#ifdef _WIN32
+#define image_seek _fseeki64
+#define image_tell _ftelli64
+#else
+#define image_seek fseeko
+#define image_tell ftello
+#endif
 
 
 static int tracks = 0;
@@ -63,7 +72,7 @@ static int interleave = 0;
 static int track_skew = 0;
 static int track0 = 0;
 
-static int round = 0;
+static int sectors_per_cycle;
 
 
 static int gcd(int a, int b)
@@ -78,35 +87,16 @@ static int gcd(int a, int b)
 }
 
 
-inline
-static int lcm(int a, int b)
+static uint64_t lbn2pbn(uint64_t lbn)
 {
-    return (a * b) / gcd(a, b);
-}
-
-
-static int lbn2pbn(int lbn)
-{
-    int track;
-    int sector;
-
-    track   = lbn / sectors;
-
-    /* interleave */
-    sector  = lbn % sectors;
-    sector *= interleave;
-    sector += sector / round;
-
-    /* track skew */
-    sector += track * track_skew;
-
-    /* PBN */
-    sector %= sectors;
+    uint64_t track = lbn / sectors;
+    uint64_t index = lbn % sectors;
+    /* Advance one slot after a full interleave cycle, then apply track skew. */
+    uint64_t sector = (index * interleave + index / sectors_per_cycle
+                       + track * track_skew) % sectors;
     if (!track0)
         ++track;
-    track  %= tracks;
-
-    return track * sectors + sector;
+    return (track % tracks) * sectors + sector;
 }
 
 
@@ -132,15 +122,15 @@ static void usage(const char* prog)
 }
 
 
-#ifndef __CYGWIN__
-extern int opterr, optind;
-extern char* optarg;
-#  ifndef _MSC_VER
-#    define _stricmp  strcmp
-#  endif
-#else
-#  define   _stricmp  strcasecmp
-#endif
+static int number(const char *text, const char *prog)
+{
+    char *end;
+    errno = 0;
+    long value = strtol(text, &end, 10);
+    if (errno || end == text || *end || value < 0 || value > INT_MAX)
+        usage(prog);
+    return (int)value;
+}
 
 
 int main(int argc, char* argv[])
@@ -148,33 +138,33 @@ int main(int argc, char* argv[])
     int reverse = 0;
     const char* infile;
     const char* outfile;
-    size_t max_size;
-    size_t size;
+    uint64_t blocks, max_size;
+    int64_t size;
     FILE* in;
     FILE* out;
-    int p, q;
+    int q;
+    int status = EXIT_FAILURE;
 
-    p = optind;
     while ((q = getopt(argc, argv, "T:S:B:i:k:0r")) != EOF) {
         switch (q) {
         case 'T':
-            tracks = atoi(optarg);
+            tracks = number(optarg, argv[0]);
             break;
         case 'S':
-            sectors = atoi(optarg);
+            sectors = number(optarg, argv[0]);
             break;
         case 'B':
-            sector_size = atoi(optarg);
+            sector_size = number(optarg, argv[0]);
             if (sector_size < SECTOR_MIN_SIZE  ||  sector_size > SECTOR_MAX_SIZE
                 ||  (sector_size & (sector_size - 1))) {
                 sector_size = 0;
             }
             break;
         case 'i':
-            interleave = atoi(optarg);
+            interleave = number(optarg, argv[0]);
             break;
         case 'k':
-            track_skew = atoi(optarg);
+            track_skew = number(optarg, argv[0]);
             break;
         case '0':
             track0 = 1;
@@ -188,56 +178,71 @@ int main(int argc, char* argv[])
         default:
             usage(argv[0]);
         }
-        p = optind;
     }
-    if (argv[p]  &&  strcmp(argv[p], "--") == 0)
-        ++p;
     if (tracks <= 0  ||  sectors <= 0  ||  interleave <= 0  ||  track_skew < 0
-        ||  interleave >= sectors  ||  sector_size <= 0  ||  p != optind
-        ||  !(infile = argv[p++])  ||  !(outfile = argv[p++])  ||  argv[p]
-        ||  _stricmp(infile, outfile) == 0) {
+        ||  interleave >= sectors  ||  sector_size <= 0  ||  argc - optind != 2) {
         usage(argv[0]);
     }
+    infile = argv[optind];
+    outfile = argv[optind + 1];
+    blocks = (uint64_t)tracks * sectors;
+    if (strcmp(infile, outfile) == 0 || blocks > (uint64_t)INT64_MAX / sector_size)
+        usage(argv[0]);
+    max_size = blocks * sector_size;
 
     if (!(in = fopen(infile, "rb"))) {
         perror(infile);
         return EXIT_FAILURE;
     }
 
-    size = filesize(in);
-    q = tracks * sectors;
-    max_size = q * sector_size;
-    if (size > max_size) {
-        fprintf(stderr, "%s: file size (%zd) may not exceed %zu\n", infile, size, max_size);
+    if (image_seek(in, 0, SEEK_END) != 0 || (size = image_tell(in)) < 0 ||
+        image_seek(in, 0, SEEK_SET) != 0) {
+        perror(infile);
+        fclose(in);
+        return EXIT_FAILURE;
+    }
+    if ((uint64_t)size > max_size) {
+        fprintf(stderr, "%s: file size (%" PRId64 ") may not exceed %" PRIu64 "\n", infile, size, max_size);
+        fclose(in);
         return EXIT_FAILURE;
     }
 
-    if (!(out = fopen(outfile, "wb"))) {
+    if (!(out = image_open_output(in, outfile))) {
         perror(outfile);
+        fclose(in);
         return EXIT_FAILURE;
     }
 
-    rewind(in);
-    round = lcm(sectors, interleave);
-    for (p = 0;  p < q;  ++p) {
-        static unsigned char sector[SECTOR_MAX_SIZE];
-        int n = lbn2pbn(p);
+    sectors_per_cycle = sectors / gcd(sectors, interleave);
+    for (uint64_t p = 0; p < blocks; ++p) {
+        unsigned char sector[SECTOR_MAX_SIZE];
+        uint64_t n = lbn2pbn(p);
 #ifdef _DEBUG
-        printf("LBN %4d (%2d / %2d)   =   PBN %4d (%2d / %2d)\n",
-               p, p / sectors, p % sectors,
-               n, n / sectors, n % sectors);
+        printf("LBN %4" PRIu64 " (%2" PRIu64 " / %2" PRIu64 ")   =   "
+               "PBN %4" PRIu64 " (%2" PRIu64 " / %2" PRIu64 ")\n",
+               p, p / sectors, p % sectors, n, n / sectors, n % sectors);
 #endif
-        if ( reverse  &&  fseek(in,  n * sector_size, SEEK_SET) != 0)
-            abort();
-        if (fread (sector, sector_size, 1, in)  != 1)
-            memset(sector, 0, sector_size);
-        if (!reverse  &&  fseek(out, n * sector_size, SEEK_SET) != 0)
-            abort();
-        if (fwrite(sector, sector_size, 1, out) != 1)
-            abort();
+        uint64_t offset = (reverse ? n : p) * sector_size;
+        size_t want = (size_t)sector_size;
+        if (offset >= (uint64_t)size)
+            want = 0;
+        else if ((uint64_t)size - offset < want)
+            want = (size_t)((uint64_t)size - offset);
+        if (want && ((reverse && image_seek(in, (int64_t)offset, SEEK_SET) != 0)
+                     || fread(sector, 1, want, in) != want)) {
+            fprintf(stderr, "%s: Cannot read sector at byte %" PRIu64 "\n", infile, offset);
+            goto done;
+        }
+        memset(sector + want, 0, (size_t)sector_size - want);
+        if ((!reverse && image_seek(out, (int64_t)(n * sector_size), SEEK_SET) != 0)
+            || fwrite(sector, 1, sector_size, out) != (size_t)sector_size) {
+            perror(outfile);
+            goto done;
+        }
     }
-
-    fclose(out);
-    fclose(in);
-    return EXIT_SUCCESS;
+    status = EXIT_SUCCESS;
+done:
+    if (fclose(out) != 0) { perror(outfile); status = EXIT_FAILURE; }
+    if (fclose(in) != 0) { perror(infile); status = EXIT_FAILURE; }
+    return status;
 }

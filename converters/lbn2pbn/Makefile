@@ -5,7 +5,7 @@ BIN=/usr/local/bin
 INSTALL=install
 CC=gcc
 
-$(TOOL): $(TOOL).c
+$(TOOL): $(TOOL).c ../support/image_output.h
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $(TOOL) $(TOOL).c $(LDLIBS)
 
 .PHONY: clean install uninstall
