@@ -25,566 +25,370 @@
 
 */
 
-/*
- * The CDC1700 COSY format is well documented with respect to the compression
- * algorithm (Run length encoding of 3 - 62 consecutive blanks) but less so
- * for the higher level COSY constructs. This program is written to handle
- * COSY format files found on bitsavers.org. It operates in one of 2 modes:
- *
- *  1. Decompress a sequence of one or more COSY compressed decks. Each deck
- *     will start with a CSY/ card and end with a END/ card. If the input
- *     consists of a single compressed deck, the CSY/ and END/ cards may be
- *     omitted. If a deck name (e.g. "xxx") is provided on the CSY/ card,
- *     the output file will be named "deck_xxx", if an empty deck name is
- *     provided or the CSY/ card is missing, the output file will be named
- *     "nnnnn.deck" where nnnnn is the number of the deck within the input
- *     file. The CSY/ and END/ cards will not be passed through to the
- *     output file.
- *
- *  2. Compress a series of input decks, generating a single compressed COSY
- *     file. A CSY/ card will be prepended to each input file and a END/
- *     card will be appended. If the input file name is "deck_yyy" the deck
- *     name on the CSY/ card will be yyy. Any other input file name will leave
- *     the deck name empty on the CSY/ card. The output file will be padded
- *     to a multiple of 192 words (384 bytes).
- */
-
-#include <stdio.h>
-#include <stdlib.h>
+#include "cosy_output.h"
+#include <stdbool.h>
 #include <unistd.h>
-#include <string.h>
 
-#define PREFIX          0x5F
+enum { WIDTH = 80, BLOCK = 384, PREFIX = 0x5f, MAX_RUN = 62 };
+enum token { CARD, DECK_END, INPUT_END, INVALID, IO_ERROR };
 
-/*
- * Record lengths.
- */
-#define RECLEN          384
-#define CARDLEN          80
+static bool encodable(int c)
+{
+    return c >= ' ' && c <= '^' && c != '&';
+}
 
-char card[CARDLEN + 1], pad[RECLEN];
-int idx = 0, outcount = 0;
+static bool host_name(const char *s, size_t len)
+{
+    if (!len || len > 6 || s[len - 1] == '.' || s[len - 1] == ' ')
+        return false;
+    for (size_t i = 0; i < len; i++)
+        if (!encodable((unsigned char)s[i]) || strchr("/\\:*?\"<>|", s[i]))
+            return false;
+    return true;
+}
 
-int compress = 0;
+static bool control(const char *s, size_t len, const char *word)
+{
+    return len >= 11 && s[6] == ' ' && !memcmp(s + 7, word, 4);
+}
 
-#define VALID(c)        ((c >= 0x20) && (c <= 0x5E) && (c != 0x26))
+static bool end_control(const char *s, size_t len)
+{
+    return control(s, len, "END/") && !memcmp(s, "      ", 6);
+}
 
-/*
- * Pre-defined strings to start and end a COSY deck.
- */
-char *csy = "       CSY/";
-char *end = "       END/";
+/* Emit full runs of 62 immediately, as in the original encoder. The remaining
+   blanks at the right of a card are implicit. */
+static int pack_card(FILE *out, const char *s, size_t len, unsigned *offset)
+{
+    unsigned char bytes[WIDTH + 2];
+    size_t used = 0;
+    unsigned blanks = 0;
+    for (size_t i = 0; i < len; i++) {
+        int c = (unsigned char)s[i];
+        if (c == ' ' && ++blanks < MAX_RUN)
+            continue;
+        if (blanks >= 3) {
+            bytes[used++] = PREFIX;
+            bytes[used++] = (unsigned char)(blanks + (blanks < 8 ? 30 : 31));
+        } else {
+            for (unsigned j = 0; j < blanks; j++)
+                bytes[used++] = ' ';
+        }
+        blanks = 0;
+        if (c != ' ')
+            bytes[used++] = (unsigned char)c;
+    }
+    bytes[used++] = PREFIX;
+    bytes[used++] = '^';
+    if (fwrite(bytes, 1, used, out) != used)
+        return 3;
+    *offset = (*offset + (unsigned)used) % BLOCK;
+    return 0;
+}
 
-/*
- * Compression table
- */
-#define MAXSPACES       62
+static int pack_source(FILE *in, FILE *out, const char *path, unsigned *offset)
+{
+    char header[] = "       CSY/";
+    const char *leaf = leaf_name(path);
+    if (!strncmp(leaf, "deck_", 5)) {
+        size_t len = strlen(leaf + 5);
+        if (host_name(leaf + 5, len))
+            memcpy(header, leaf + 5, len);
+        else if (len)
+            fprintf(stderr, "%s: using an unnamed deck\n", path);
+    }
+    int status = pack_card(out, header, 11, offset);
+    char line[WIDTH];
+    size_t len = 0;
+    unsigned long number = 1;
+    while (!status) {
+        int c = fgetc(in);
+        if (c == EOF && ferror(in)) { perror(path); return 3; }
+        if (c == '\r') {
+            c = fgetc(in);
+            if (c != '\n') {
+                fprintf(stderr, "%s: expected LF after CR on card %lu\n", path, number);
+                return ferror(in) ? 3 : 4;
+            }
+        }
+        if (c == '\n' || c == EOF) {
+            if (c == '\n' || len) {
+                if (end_control(line, len)) {
+                    fprintf(stderr, "%s: card %lu is a reserved END/ control\n", path, number);
+                    return 4;
+                }
+                status = pack_card(out, line, len, offset);
+            }
+            if (c == EOF) break;
+            len = 0;
+            number++;
+        } else {
+            if (!encodable(c) || len == WIDTH) {
+                fprintf(stderr, "%s: invalid character or column on card %lu, column %zu\n",
+                        path, number, len + 1);
+                return 4;
+            }
+            line[len++] = (char)c;
+        }
+    }
+    return status ? status : pack_card(out, "       END/", 11, offset);
+}
 
-char *compr[MAXSPACES+1] = {
-  NULL, " ", "  ",
-  "\x5F\x21", "\x5F\x22", "\x5F\x23",  "\x5F\x24", "\x5F\x25",
-  "\x5F\x27", "\x5F\x28", "\x5F\x29", "\x5F\x2A",
-  "\x5F\x2B", "\x5F\x2C", "\x5F\x2D", "\x5F\x2E",
-  "\x5F\x2F", "\x5F\x30", "\x5F\x31", "\x5F\x32",
-  "\x5F\x33", "\x5F\x34", "\x5F\x35", "\x5F\x36",
-  "\x5F\x37", "\x5F\x38", "\x5F\x39", "\x5F\x3A",
-  "\x5F\x3B", "\x5F\x3C", "\x5F\x3D", "\x5F\x3E",
-  "\x5F\x3F", "\x5F\x40", "\x5F\x41", "\x5F\x42",
-  "\x5F\x43", "\x5F\x44", "\x5F\x45", "\x5F\x46",
-  "\x5F\x47", "\x5F\x48", "\x5F\x49", "\x5F\x4A",
-  "\x5F\x4B", "\x5F\x4C", "\x5F\x4D", "\x5F\x4E",
-  "\x5F\x4F", "\x5F\x50", "\x5F\x51", "\x5F\x52",
-  "\x5F\x53", "\x5F\x54", "\x5F\x55", "\x5F\x56",
-  "\x5F\x57", "\x5F\x58", "\x5F\x59", "\x5F\x5A",
-  "\x5F\x5B", "\x5F\x5C", "\x5F\x5D"
+static int compress_files(const char *path, int count, char **sources)
+{
+    struct output out = {0};
+    unsigned offset = 0;
+    int status = start_output(&out, path);
+    for (int i = 0; !status && i < count; i++) {
+        FILE *in = fopen(sources[i], "rb");
+        if (!in) { perror(sources[i]); status = 2; break; }
+        if (!regular_input(in)) {
+            fprintf(stderr, "%s: expected a regular source file\n", sources[i]);
+            status = 2;
+        } else if (!separate_output(in, path)) {
+            status = 2;
+        } else {
+            status = pack_source(in, out.stream, sources[i], &offset);
+        }
+        if (fclose(in) != 0 && !status) { perror(sources[i]); status = 3; }
+    }
+    if (!status && offset) {
+        static const char zeros[BLOCK] = {0};
+        size_t pad = BLOCK - offset;
+        if (fwrite(zeros, 1, pad, out.stream) != pad)
+            status = 3;
+    }
+    return finish_output(&out, path, status);
+}
+
+static enum token read_card(FILE *in, char *card, size_t *length, size_t capacity)
+{
+    size_t used = 0;
+    for (;;) {
+        int c = fgetc(in);
+        if (c == EOF)
+            return ferror(in) ? IO_ERROR : (used ? INVALID : INPUT_END);
+        if (c == 0)
+            continue;
+        size_t n = 1;
+        if (c == PREFIX) {
+            c = fgetc(in);
+            if (c == '^') { *length = used; return CARD; }
+            if (c == '_') return used ? INVALID : DECK_END;
+            if (c >= 0x21 && c <= 0x25)
+                n = (size_t)c - 30;
+            else if (c >= 0x27 && c <= 0x5d)
+                n = (size_t)c - 31;
+            else
+                return ferror(in) ? IO_ERROR : INVALID;
+            c = ' ';
+        } else if (c < ' ' || c > '~') {
+            return INVALID;
+        }
+        if (n > capacity - used)
+            return INVALID;
+        memset(card + used, c, n);
+        used += n;
+    }
+}
+
+static int write_line(FILE *out, const char *card, size_t len)
+{
+    while (len && card[len - 1] == ' ')
+        --len;
+    if (fwrite(card, 1, len, out) != len)
+        return 3;
+#ifdef _WIN32
+    return fputs("\r\n", out) == EOF ? 3 : 0;
+#else
+    return fputc('\n', out) == EOF ? 3 : 0;
+#endif
+}
+
+/* Rawtap removes the outer record lengths. These two native identifier
+   records remain distinguishable from a compressed, end-of-card header. */
+static int native_header(FILE *in, char name[6])
+{
+    unsigned char buf[BLOCK];
+    fpos_t start;
+    if (fgetpos(in, &start) != 0) return -1;
+    size_t n = fread(buf, 1, sizeof buf, in);
+    if (ferror(in) || fsetpos(in, &start) != 0) return -1;
+    if (n < WIDTH || !control((const char *)buf, n, "CSY/")) return 0;
+    size_t width = 0;
+    if (n == BLOCK && (buf[11] == 0 || buf[11] == ' ')) {
+        size_t i = 12;
+        while (i < BLOCK && buf[i] == 0) i++;
+        if (i == BLOCK) width = BLOCK;
+    }
+    if (!width) {
+        size_t i = 11;
+        while (i < WIDTH && buf[i] == ' ') i++;
+        if (i != WIDTH || (n > WIDTH + 1 && buf[WIDTH] == PREFIX && buf[WIDTH + 1] == '^'))
+            return 0;
+        width = WIDTH;
+    }
+    memcpy(name, buf, 6);
+    return fread(buf, 1, width, in) == width ? 1 : -1;
+}
+
+struct deck_name {
+    char value[12];
+    struct deck_name *next;
 };
 
-int doCompress(FILE *, int, char **), doDecompress(FILE *);
-
-/*++
- *      compressCard
- *
- *  Write the current card, in COSY compressed format, to the destination
- *  COSY file.
- *
- * Inputs:
- *
- *      dest            - Destination COSY file
- *
- * Outputs:
- *
- *      ...
- *
- * Returns:
- *
- *      Exit status:
- *              0 - Success
- *              3 - File write error
- *              4 - Invalid input character
- *
- --*/
-int compressCard(
-  FILE *dest
-)
+struct extraction {
+    FILE *input;
+    struct output out;
+    char filename[32];
+    size_t number;
+    struct deck_name *names;
+};
+
+static int open_deck(struct extraction *job, const char *field)
 {
-  int i, spcount = 0, len = strlen(card);
-
-  for (i = 0; i < len; i++) {
-    if (!VALID(card[i]))
-      return 4;
-
-    if (card[i] != ' ') {
-      if (spcount != 0) {
-        size_t l = strlen(compr[spcount]);
-
-        if (fwrite(compr[spcount], sizeof(char), l, dest) != l)
-          return 3;
-        outcount += l;
-        spcount = 0;
-      }
-      if (fputc(card[i], dest) == EOF)
-        return 3;
-      outcount++;
-    } else {
-      if (++spcount == MAXSPACES) {
-        size_t l = strlen(compr[spcount]);
-
-        if (fwrite(compr[spcount], sizeof(char), l, dest) != l)
-          return 3;
-        outcount += l;
-        spcount = 0;
-      }
-    }
-  }
-  /*
-   * Terminate the card image.
-   */
-  fwrite("\x5F\x5E", sizeof(char), 2, dest);
-  outcount += 2;
-  return 0;
-}
-
-/*++
- *      decompressCard
- *
- *  Read the next card image from a source file while performing COSY
- *  decompression. The card image will be null terminated.
- *
- * Inputs:
- *
- *      src             - Source COSY file
- *
- * Outputs:
- *
- *      ...
- *
- * Returns:
- *
- *      0       - Card image successfully read
- *      -1      - EOF read
- *      -2      - End of deck read
- *
- --*/
-int decompressCard(
-  FILE *src
-)
-{
-  int ch, i, spcount;
-
-  idx = 0;
-
-  while ((ch = fgetc(src)) != -1) {
-    if (ch == 0)
-      continue;
-
-    if (ch == PREFIX) {
-      if ((ch = fgetc(src)) == -1)
-        break;
-
-      switch (ch) {
-        case 0x21: case 0x22: case 0x23: case 0x24: case 0x25:
-          spcount = ch - 0x21 + 3;
-          goto fill;
-
-        case 0x27: case 0x28: case 0x29: case 0x2A: case 0x2B:
-        case 0x2C: case 0x2D: case 0x2E: case 0x2F: case 0x30:
-        case 0x31: case 0x32: case 0x33: case 0x34: case 0x35:
-        case 0x36: case 0x37: case 0x38: case 0x39: case 0x3A:
-        case 0x3B: case 0x3C: case 0x3D: case 0x3E: case 0x3F:
-        case 0x40: case 0x41: case 0x42: case 0x43: case 0x44:
-        case 0x45: case 0x46: case 0x47: case 0x48: case 0x49:
-        case 0x4A: case 0x4B: case 0x4C: case 0x4D: case 0x4E:
-        case 0x4F: case 0x50: case 0x51: case 0x52: case 0x53:
-        case 0x54: case 0x55: case 0x56: case 0x57: case 0x58:
-        case 0x59: case 0x5A: case 0x5B: case 0x5C: case 0x5D:
-          spcount = ch - 0x27 + 8;
-      fill:
-          for (i = 0; i< spcount; i++) {
-            if (idx != CARDLEN)
-              card[idx++] = ' ';
-          }
-          break;
-
-        case 0x5E:
-          card[idx] = '\0';
-          return 0;
-
-        case 0x5F:
-          card[idx] = '\0';
-          return -2;
-      }
-    } else {
-      if (idx != CARDLEN)
-        card[idx++] = ch;
-    }
-  }
-  card[idx] = '\0';
-  return -1;
-}
-
-/*++
- *      writeCard
- *
- *  Remove trailing spaces from the card image and write the resulting line
- *  to the destination file with a terminating newline character.
- *
- * Inputs:
- *
- *      dest            - Destination file
- *
- * Outputs:
- *
- *      ...
- *
- * Returns:
- *
- *      0               - write was successful
- *      -1              - error on  write
- *
- --*/
-int writeCard(
-  FILE *dest
-)
-{
-  /*
-   * Remove trailing spaces.
-   */
-  while (idx && (card[idx - 1] == ' '))
-    card[--idx] = '\0';
-
-  if (fprintf(dest, "%s\n", card) < 0)
-    return -1;
-  return 0;
-}
-
-/*++
- *      usage
- *
- *  Display a usage message on stderr and exit.
- *
- * Inputs:
- *
- *      None
- *
- * Outputs:
- *
- *      None
- *
- * Returns:
- *
- *      Never returns
- *
- --*/
-void usage(void)
-{
-  fprintf(stderr,
-          "Usage: cosy [-cd] <cosyfile> [file ...]\n");
-  fprintf(stderr,
-          "   Compress/decompress a COSY file\n");
-  fprintf(stderr, "\nSwitches:\n\n");
-  fprintf(stderr, " -c   Perform COSY compression\n");
-  fprintf(stderr, " -d   Perform COSY decompression (the default)\n");
-  exit(1);
-}
-
-/*++
- *      main
- *
- *  Entry point for cosy program.
- *
- * Inputs:
- *
- *      argc            - # of supplied arguments
- *      argv            - Array of argument strings
- *
- * Outputs:
- *
- *      None
- *
- * Returns:
- *
- *      Exit status
- *
- --*/
-int main(
-  int argc,
-  char *argv[]
-)
-{
-  int ch;
-  FILE *cosy;
-
-  while ((ch = getopt(argc, argv, "cd")) != -1) {
-    switch (ch) {
-      case 'c':
-        compress = 1;
-        break;
-
-      case 'd':
-        compress = 0;
-        break;
-
-      default:
-        usage();
-    }
-  }
-  argc -= optind;
-  argv += optind;
-
-  if (argc < (compress ? 2 : 1))
-    usage();
-
-  /*
-   * Open the COSY file.
-   */
-  if ((cosy = fopen(argv[0], compress ? "w" : "r")) == NULL) {
-    fprintf(stderr, "Failed to open COSY file - %s\n", argv[0]);
-    return 2;
-  }
-  argc--, argv++;
-
-  if (compress) {
-    return doCompress(cosy, argc, argv);
-  }
-  return doDecompress(cosy);
-}
-
-/*++
- *      doCompress
- *
- *  Compress a sequence of 1 or more files into a single COSY file.
- *
- * Inputs:
- *
- *      dest            - Destination cosy file
- *      argc            - # of source files to compress
- *      argv            - Pointer to array of file names
- *
- * Outputs:
- *
- *      ...
- *
- * Returns:
- *
- *      Exit status:
- *              0 - Success
- *              2 - File open error
- *              3 - File write error
- *              4 - Invalid input character
- *
- --*/
-int doCompress(
-  FILE *dest,
-  int argc,
-  char *argv[]
-)
-{
-  int status = 0;
-  unsigned int i;
-  char *filename;
-  FILE *src;
-
-  while (argc != 0) {
-    filename = argv[0];
-
-    if ((src = fopen(filename, "r")) == NULL) {
-      status = 2;
-      break;
-    }
-
-    /*
-     * Build a leading CSY/ card.
-     */
-    strcpy(card, csy);
-    if (strncmp(filename, "deck_", 5) == 0) {
-      /*
-       * Possible deck name derived from filename.
-       */
-      if (strlen(filename) <= 11) {
-        for (i = 5; i < strlen(filename); i++)
-          if (!VALID(filename[i]))
-            goto noname;
-
-        strncpy(card, &filename[5], strlen(filename) - 5);
-        goto named;
-      }
-    noname:
-      fprintf(stderr, "Unable to use filename (%s) for deck name\n", filename);
-    }
-  named:
-
-    if ((status = compressCard(dest)) != 0)
-      break;
-
-    /*
-     * Copy the source file to the destination while compressing.
-     */
-    while (fgets(card, sizeof(card), src) != NULL) {
-      int len = strlen(card);
-
-      if (card[len - 1] == '\n')
-        card[len - 1] = '\0';
-
-      if ((status = compressCard(dest)) != 0)
-        goto error;
-    }
-
-    /*
-     * Build a trailing END/ card.
-     */
-    strcpy(card, end);
-    if ((status = compressCard(dest)) != 0)
-      break;
-
-    fclose(src);
-
-    argc--, argv++;
-  }
- error:
-
-  /*
-   * Report possible error.
-   */
-  switch (status) {
-    case 0:
-      if ((outcount % RECLEN) != 0)
-        fwrite(pad, sizeof(char), outcount % RECLEN, dest);
-      break;
-
-    case 2:
-      fprintf(stderr, "Failed to open file - %s\n", filename);
-      break;
-
-    case 3:
-      fprintf(stderr, "Error writing COSY file\n");
-      break;
-
-    case 4:
-      fprintf(stderr, "Invalid character in file - %s\n", filename);
-      break;
-
-    default:
-      fprintf(stderr, "Unknown exit status - %u\n", status);
-      break;
-  }
-  fclose(dest);
-  return status;
-}
-
-/*++
- *      doDecompress
- *
- *  Decompress a COSY file.
- *
- * Inputs:
- *
- *      src             - Source COSY file
- *
- * Outputs:
- *
- *      ...
- *
- * Returns:
- *
- *      Exit status:
- *              0  - Success
- *              2  - File open error
- *              3  - File write error
- *
- --*/
-int doDecompress(
-  FILE *src
-)
-{
-  int seqno = 0, valid;
-  char filename[32], *eofn;
-  FILE *dest = NULL;
-
-  while (decompressCard(src) == 0) {
-    /*
-     * First card of next deck has been read - is is a CSY/ card?
-     */
-    sprintf(filename, "%05u.deck", seqno);
-    valid = 1;
-    if (strncmp("CSY/", &card[7], 4) == 0) {
-      if (card[0] != ' ') {
-        if ((eofn = strchr(card, ' ')) != NULL) {
-          int len = eofn - card;
-
-          if (len <= 6) {
-            *eofn = '\0';
-            sprintf(filename, "deck_%s", card);
-          }
+    snprintf(job->filename, sizeof job->filename, "%05zu.deck", job->number++);
+    if (field) {
+        size_t n = 6;
+        while (n && field[n - 1] == ' ') n--;
+        if (n && host_name(field, n)) {
+            char named[12] = "deck_";
+            memcpy(named + 5, field, n);
+            struct deck_name *seen = job->names;
+            while (seen && strcmp(seen->value, named)) seen = seen->next;
+            if (!seen) {
+                seen = malloc(sizeof *seen);
+                if (!seen) { perror("deck names"); return 2; }
+                strcpy(seen->value, named);
+                seen->next = job->names;
+                job->names = seen;
+                strcpy(job->filename, named);
+            } else {
+                fprintf(stderr, "%s repeated: using %s\n", named, job->filename);
+            }
+        } else if (n) {
+            fprintf(stderr, "Unusable deck name: using %s\n", job->filename);
         }
-      }
-      valid = 0;
     }
+    if (!separate_output(job->input, job->filename))
+        return 2;
+    return start_output(&job->out, job->filename);
+}
 
-    if ((dest = fopen(filename, "w")) == 0) {
-      fprintf(stderr, "Failed to create file - %s\n", filename);
-      return 2;
+static int compact_decks(struct extraction *job)
+{
+    char card[WIDTH];
+    size_t len = 0;
+    for (;;) {
+        enum token kind = read_card(job->input, card, &len, WIDTH);
+        if (kind == INVALID || kind == IO_ERROR)
+            return kind == INVALID ? 4 : 3;
+        if (kind == DECK_END || kind == INPUT_END || end_control(card, len)) {
+            int status = finish_output(&job->out, job->filename, 0);
+            if (status || kind == INPUT_END) return status;
+            continue;
+        }
+        if (!job->out.stream) {
+            bool named = control(card, len, "CSY/");
+            int status = open_deck(job, named ? card : NULL);
+            if (status) return status;
+            if (named) continue;
+        }
+        if (write_line(job->out.stream, card, len)) return 3;
     }
+}
 
-    /*
-     * If the first line was not a CSY/ card, write to the destination file
-     */
-    if (valid) {
-      if (writeCard(dest) == -1) {
-        fprintf(stderr, "Error writing to file - %s\n", filename);
-        fclose(dest);
-        return 3;
-      }
+/* After the binary deck terminator the captures have alignment fill, a raw
+   END/ label and optionally the MSOS logical EOF word 000F. Also accept the
+   next native identifier when raw members have been concatenated. */
+static int next_native_header(FILE *in, char field[6])
+{
+    bool ended = false, eof_word = false;
+    for (;;) {
+        int c = fgetc(in);
+        if (c == EOF) return ferror(in) ? -1 : 0;
+        if (c == 0) continue;
+        if (ungetc(c, in) == EOF) return -1;
+        int header = native_header(in, field);
+        if (header) return header;
+        c = fgetc(in);
+        if (c == ' ') continue;
+        if (!ended && c == 'E' && fgetc(in) == 'N' && fgetc(in) == 'D' && fgetc(in) == '/') {
+            ended = true;
+            continue;
+        }
+        if (ended && !eof_word && c == 0x0f) {
+            eof_word = true;
+            continue;
+        }
+        return ferror(in) ? -1 : -2;
     }
+}
 
-    /*
-     * Now process the rest of this file.
-     */
-    while (dest != NULL) {
-      switch (decompressCard(src)) {
-        case 0:
-          if (strncmp("END/", &card[7], 4) == 0) {
-            fclose(dest);
-            dest = NULL;
-            break;
-          }
-          if (writeCard(dest) == -1) {
-            fprintf(stderr, "Error writing to file%s\n", filename);
-            fclose(dest);
-            return 3;
-          }
-          break;
-
-        case -1:
-          fclose(dest);
-          return 0;
-
-        case -2:
-          fclose(dest);
-          dest = NULL;
-          break;
-      }
+static int native_decks(struct extraction *job, char field[6])
+{
+    for (;;) {
+        int status = open_deck(job, field);
+        if (status) return status;
+        char card[WIDTH + 1];
+        size_t len = 0;
+        enum token kind;
+        while ((kind = read_card(job->input, card, &len, sizeof card)) == CARD) {
+            if (!len || (card[0] != '0' && card[0] != '1'))
+                return 4;
+            if (write_line(job->out.stream, card + 1, len - 1))
+                return 3;
+        }
+        if (kind != DECK_END) return kind == IO_ERROR ? 3 : 4;
+        int next = next_native_header(job->input, field);
+        if (next < 0) return next == -1 ? 3 : 4;
+        status = finish_output(&job->out, job->filename, 0);
+        if (status || !next) return status;
     }
-    seqno++;
-  }
-  return 0;
+}
+
+static int decompress_file(const char *path)
+{
+    struct extraction job = {0};
+    job.input = fopen(path, "rb");
+    if (!job.input) { perror(path); return 2; }
+    int status;
+    if (!regular_input(job.input)) {
+        fprintf(stderr, "%s: expected a regular COSY file\n", path);
+        status = 2;
+    } else {
+        char field[6];
+        int native = native_header(job.input, field);
+        status = native < 0 ? 3 : native ? native_decks(&job, field) : compact_decks(&job);
+    }
+    if (status == 4)
+        fprintf(stderr, "%s: invalid or incomplete COSY card or deck\n", path);
+    if (fclose(job.input) != 0 && !status) { perror(path); status = 3; }
+    status = finish_output(&job.out, job.filename, status);
+    while (job.names) {
+        struct deck_name *next = job.names->next;
+        free(job.names);
+        job.names = next;
+    }
+    return status;
+}
+
+int main(int argc, char **argv)
+{
+    int option;
+    bool compress = false;
+    while ((option = getopt(argc, argv, "cd")) != -1) {
+        if (option == 'c') compress = true;
+        else if (option == 'd') compress = false;
+        else return 1;
+    }
+    argc -= optind;
+    argv += optind;
+    if ((compress && argc < 2) || (!compress && argc != 1)) {
+        fprintf(stderr, "Usage: cosy -c archive source [source ...]\n"
+                        "       cosy [-d] archive\n");
+        return 1;
+    }
+    return compress ? compress_files(argv[0], argc - 1, argv + 1) : decompress_file(argv[0]);
 }

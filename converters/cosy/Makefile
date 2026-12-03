@@ -6,7 +6,7 @@ BIN=/usr/local/bin
 INSTALL=install
 CC=gcc
 
-$(TOOL): $(TOOL).c
+$(TOOL): $(TOOL).c cosy_output.h
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $(TOOL) $(TOOL).c $(LDLIBS)
 
 .PHONY: clean install uninstall
