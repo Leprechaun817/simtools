@@ -27,6 +27,14 @@ with `config11` to every remaining utility, one utility at a time.
   `C:\gcc-winlibs-x86_64\bin`, CMake from `C:\Program Files\CMake\bin`, and
   Ninja from the WinLibs installation. Do not silently fall back to MSVC or
   another compiler installation.
+- For native Linux utilities, follow the same per-utility process inside the
+  default `Ubuntu` WSL distribution using Linux GCC/G++ 16.2.0, CMake and
+  Ninja. Build under `bld/linux-x64/<utility>` and install under
+  `bld/install/linux-x64`. Copy the finished Linux executable alongside the
+  sources with its native name, beside the Windows `.exe`. Verify all three
+  Linux copies by hash and behavior and record their ELF runtime dependencies.
+  The [config11 Linux instructions](config11/README.cmake.md#linux-x86-64)
+  show the commands used for the first utility.
 - Use one build job and one test at a time. Complete and verify the current
   utility before advancing to the next; report unresolved blockers explicitly.
 - Automatically copy each finished executable back to that utility's own
