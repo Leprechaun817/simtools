@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.23)
+project(tar2mt LANGUAGES C)
+include(../support/Converter.cmake)
+target_sources(tar2mt PRIVATE ../support/tape_convert.c)
+install(FILES tar2mt.txt DESTINATION share/doc/tar2mt)

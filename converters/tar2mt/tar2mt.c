@@ -24,69 +24,53 @@
    in this Software without prior written authorization from Mark Pizzolato.
 */
 
-#include <stdio.h>
+#include "../support/tape_convert.h"
+#include <errno.h>
 #include <stdlib.h>
 #include <string.h>
-#include <errno.h>
 
-main (int argc, char **argv)
+static int write_archive(const char *name, FILE *in, FILE *out, size_t block_size)
 {
-FILE *fIn = NULL, *fOut = NULL;
-size_t blocksize = 8192, bytes_read;
-unsigned char *br = (unsigned char *)&bytes_read;
-char *progname = argv[0];
-char *buf = NULL;
-char *tapname = NULL;
-
-if (argc < 2) {
-    fprintf (stderr, "Usage:  %s {-b blocksize} tarfile {tarfile2 ...}\n", progname);
-    fprintf (stderr, "This will create a simh tap file named tarfile.tap from the input tar file\n");
-    fprintf (stderr, "blocksize defaults to 8192\n");
-    exit (0);
+    unsigned char *buf = malloc(block_size);
+    if (!buf) {
+        perror(name);
+        return 0;
     }
-if ((argc >= 3) && ((strcmp("-b", argv[1]) == 0) || (strcmp("--blocksize", argv[1]) == 0))) {
-    if (atoi (argv[2]) <= 0) {
-        fprintf (stderr, "Invalid blocksize: %s\n", argv[2]);
-        exit (0);
-        }
-    blocksize = (size_t)atoi (argv[2]);
-    argc -= 2;
-    argv += 2;
-    }
-while (--argc > 0) {
-    ++argv;
-    tapname = realloc (tapname, 5 + strlen (argv[0]));
-    if (NULL == (fIn = fopen (argv[0], "rb"))) {
-        fprintf (stderr, "Error Opening tar file '%s': %s\n", argv[0], strerror (errno));
-        break;
-        }
-    strcpy (tapname, argv[0]);
-    strcat (tapname, ".tap");
-    if (NULL == (fOut = fopen (tapname, "wb"))) {
-        fprintf (stderr, "Error Opening tap file '%s': %s\n", tapname, strerror (errno));
-        break;
-        }
-    buf = realloc (buf, blocksize);
-    while (1) {
-        bytes_read = fread (buf, 1, blocksize, fIn);
-        if (bytes_read == 0)
+    int ok = 1;
+    size_t count;
+    while ((count = fread(buf, 1, block_size, in)) != 0) {
+        if (!tape_put_record(out, buf, (uint32_t)count, 0)) {
+            ok = 0;
             break;
-        fputc (br[0], fOut); fputc (br[1], fOut); fputc (br[2], fOut); fputc (br[3], fOut);
-        fwrite (buf, 1, bytes_read, fOut);
-        fputc (br[0], fOut); fputc (br[1], fOut); fputc (br[2], fOut); fputc (br[3], fOut);
         }
-    fputc (br[0], fOut); fputc (br[1], fOut); fputc (br[2], fOut); fputc (br[3], fOut);
-    fputc (br[0], fOut); fputc (br[1], fOut); fputc (br[2], fOut); fputc (br[3], fOut);
-    fclose (fIn);
-    fIn = NULL;
-    fclose (fOut);
-    fOut = NULL;
     }
-if (fIn)
-    fclose (fIn);
-if (fOut)
-    fclose (fOut);
-free (tapname);
-free (buf);
-exit(0);
+    free(buf);
+    return ok && !ferror(in) && tape_put_word(out, 0, 4) && tape_put_word(out, 0, 4);
+}
+
+int main(int argc, char **argv)
+{
+    size_t size = 8192;
+    int first = 1;
+    if (argc > 1 && (!strcmp(argv[1], "-b") || !strcmp(argv[1], "--blocksize"))) {
+        if (argc < 3) {
+            fprintf(stderr, "tar2mt: missing block size\n");
+            return EXIT_FAILURE;
+        }
+        const char *arg = argv[2];
+        char *end;
+        errno = 0;
+        unsigned long number = strtoul(arg, &end, 10);
+        if (*arg < '0' || *arg > '9' || *end || errno || !number || number > 0xffffff) {
+            fprintf(stderr, "tar2mt: block size must be a decimal number from 1 to 16777215\n");
+            return EXIT_FAILURE;
+        }
+        size = (size_t)number;
+        first = 3;
+    }
+    if (first == argc) {
+        fprintf(stderr, "Usage: tar2mt [-b blocksize | --blocksize blocksize] file [file ...]\n");
+        return EXIT_FAILURE;
+    }
+    return convert_tape_files(argc - first, argv + first, ".tap", 1, size, write_archive);
 }

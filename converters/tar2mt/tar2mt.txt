@@ -4,9 +4,11 @@ tar2mt converts a tar file to a simh .tap tape image.
 
 	4 byte record length 1
 	record 1
+	one alignment byte if record 1 has an odd length
 	repeat of 4 byte record length 1
 	4 byte record length 2
 	record 2
+	one alignment byte if record 2 has an odd length
 	repeat of 4 byte record length 2
 	:
 	4 bytes = 00000000 for end of file
@@ -21,5 +23,5 @@ tar2mt is invoked by
 blocksize defaults to 8192.
 
 Each file in turn is converted from a tar file to a .tap tape image.  The
-input file can have any extension; the converted file will have a .tap
-extension.
+input file can have any extension. The converter appends .tap to its full
+name and writes two tape marks at the end.
