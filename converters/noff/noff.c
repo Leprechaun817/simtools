@@ -24,45 +24,38 @@
    in this Software without prior written authorization from Robert M Supnik.
 */
 
-#include <stddef.h>
+#include "../support/tape_convert.h"
+#include "../support/text_stream.h"
+#include <inttypes.h>
 #include <stdlib.h>
-#include <stdio.h>
-#include <stdarg.h>
-#include <string.h>
 
-int main (int argc, char *argv[])
+static int convert(const char *name, FILE *input, FILE *output, size_t unused)
 {
-int i, c, ffc;
-char *ppos, oname[256];
-FILE *ifile, *ofile;
+    uint64_t removed = 0;
+    int c;
+    (void)unused;
 
-if ((argc < 2) || (argv[0] == NULL)) {
-	printf ("Usage is: asc file [file...]\n");
-	exit (0);  }
+    if (!text_streams(input, output))
+        return 0;
+    printf("Processing file %s\n", name);
+    while ((c = fgetc(input)) != EOF) {
+        if (c == '\f')
+            removed++;
+        else if (fputc(c, output) == EOF)
+            return 0;
+    }
+    if (ferror(input))
+        return 0;
+    if (removed)
+        printf("Form feeds removed: %" PRIu64 "\n", removed);
+    return 1;
+}
 
-for (i = 1; i < argc; i++) {
-	strcpy (oname, argv[i]);
-	if ((ppos = strrchr (oname, '.')))
-		strcpy (ppos, ".new");
-	else
-		strcat (oname, ".new");
-	ifile = fopen (argv[i], "ra");
-	if (ifile == NULL) {
-	    printf ("Error opening file: %s\n", argv[i]);
-	    exit (0);  }
-	ofile = fopen (oname, "wa");
-	if (ofile == NULL) {
-	    printf ("Error opening file: %s\n", oname);
-	    exit (0);  }
-
-	printf ("Processing file %s\n", argv[i]);
-	for (ffc = 0; (c = fgetc (ifile)) != EOF; ) {
-	    if (c == '\f') ffc++;
-	    else fputc (c, ofile);
-	    }
-	if (ffc) printf ("Form feeds removed: %d\n", ffc);
-	fclose (ifile);
-	fclose (ofile);
-	}
-return 0;
+int main(int argc, char **argv)
+{
+    if (argc < 2) {
+        fprintf(stderr, "Usage: noff file [file ...]\n");
+        return EXIT_FAILURE;
+    }
+    return convert_tape_files(argc - 1, argv + 1, ".new", 0, 0, convert);
 }
