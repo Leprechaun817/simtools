@@ -55,8 +55,8 @@
    the image files are of the correct size for this program and HPDrive.
 
    This program creates a scratch file to store the converted image.  Only when
-   conversion is complete is the original file deleted and the scratch file
-   renamed to the original file's name.  Running the program twice on the same
+   conversion is complete is the original file replaced by the scratch file
+   in the same directory.  Running the program twice on the same
    file will return the file to its original configuration.
 
    To decide the mode used in a 7905 or 7906 image, the program examines the OS
@@ -132,294 +132,256 @@
 */
 
 
-#include <memory.h>
+#ifndef _WIN32
+#define _FILE_OFFSET_BITS 64
+#define _POSIX_C_SOURCE 200809L
+#endif
+#include <errno.h>
+#include <fcntl.h>
+#include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
-
-
-/* MSVC does not provide "stdbool.h" or "unistd.h" */
-
-#if defined (_MSC_VER)
-  typedef int bool;
-  const   int false = 0;
-  #define isatty _isatty
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#ifdef _WIN32
+#include <io.h>
+#include <process.h>
+#include <share.h>
+#include <windows.h>
+#define image_seek _fseeki64
+#define image_tell _ftelli64
+#define image_isatty _isatty
+#define image_fileno _fileno
+#define image_sync _commit
 #else
-  #include <stdbool.h>
-  #include <unistd.h>
+#include <unistd.h>
+#define image_seek fseeko
+#define image_tell ftello
+#define image_isatty isatty
+#define image_fileno fileno
+#define image_sync fsync
 #endif
 
+enum { TRACK_SIZE = 48 * 256, CYLINDER_SIZE = 2 * TRACK_SIZE, CYLINDERS = 411,
+       HP7905_SIZE = CYLINDERS * 3 * TRACK_SIZE, HP7906_SIZE = CYLINDERS * 4 * TRACK_SIZE };
 
-#define  TRACK_SIZE         (  1 * 1 * 48 * 256)
-#define  CYLINDER_SIZE      (  1 * 2 * 48 * 256)
-#define  HP7905_SIZE        (411 * 3 * 48 * 256)
-#define  HP7906_SIZE        (411 * 4 * 48 * 256)
+static const unsigned char signatures[][8] = {
+    {0x67, 0x6d, 0x06, 0xc0, 0x77, 0x6b, 0x0b, 0x40}, /* RTE ICD */
+    {'S', 'Y', 'S', 'T', 'E', 'M', ' ', 'D'}          /* MPE */
+};
 
-
-int main (int    argc,
-          char **argv)
-
+static void swap_words(unsigned char *data, size_t length)
 {
-    const char *format [] = { "HPDrive", "SIMH" };
+    for (size_t i = 1; i < length; i += 2) {
+        unsigned char first = data[i - 1];
+        data[i - 1] = data[i];
+        data[i] = first;
+    }
+}
 
-    const char *signatures [] = { "\x67\x6D\x06\xC0\x77\x6B\x0B\x40",   /* RTE ICD */
-                                  "SYSTEM D" };                         /* MPE */
+/* Return 1 for SIMH platter order, 0 for HPDrive cylinder order. */
+static int source_format(FILE *in)
+{
+    unsigned char label[sizeof(signatures[0])];
+    if (fread(label, 1, sizeof(label), in) != sizeof(label))
+        return -1;
+    for (int order = 0; order < 2; ++order) {
+        for (size_t i = 0; i < sizeof(signatures)/sizeof(signatures[0]); ++i)
+            if (memcmp(label, signatures[i], sizeof(label)) == 0)
+                return order;
+        swap_words(label, sizeof(label));
+    }
+    return -1;
+}
 
-    #define  SIGNATURE_SIZE  sizeof (signatures [0])
+/* Create an exclusive scratch file in the input directory, on the same volume. */
+static FILE *open_scratch(const char *input, char **name)
+{
+    const char *tail = strrchr(input, '/');
+#ifdef _WIN32
+    const char *backslash = strrchr(input, '\\');
+    if (backslash && (!tail || backslash > tail))
+        tail = backslash;
+#endif
+    size_t prefix = tail ? (size_t)(tail - input + 1) : 0;
+#ifdef _WIN32
+    if (!tail && input[0] && input[1] == ':')
+        prefix = 2; /* drive-relative filename */
+#endif
+    char *path = malloc(prefix + 48);
+    if (!path) {
+        errno = ENOMEM;
+        return NULL;
+    }
+    memcpy(path, input, prefix);
+    int fd;
+#ifdef _WIN32
+    unsigned attempt = 0;
+    do {
+        snprintf(path + prefix, 48, ".hpconvert-%lu-%u.tmp", (unsigned long)_getpid(), attempt++);
+        fd = _open(path, _O_CREAT | _O_EXCL | _O_RDWR | _O_BINARY, _S_IREAD | _S_IWRITE);
+    } while (fd < 0 && errno == EEXIST && attempt != 0);
+#else
+    strcpy(path + prefix, ".hpconvert-XXXXXX");
+    fd = mkstemp(path);
+#endif
+    if (fd < 0) {
+        free(path);
+        return NULL;
+    }
+#ifdef _WIN32
+    FILE *out = _fdopen(fd, "wb");
+#else
+    FILE *out = fdopen(fd, "wb");
+#endif
+    if (!out) {
+        int error = errno;
+#ifdef _WIN32
+        _close(fd);
+#else
+        close(fd);
+#endif
+        remove(path);
+        free(path);
+        errno = error;
+        return NULL;
+    }
+    *name = path;
+    return out;
+}
 
-    const int signature_count = sizeof (signatures) / SIGNATURE_SIZE;
+static bool transfer(FILE *in, FILE *out, unsigned char *buffer, size_t bytes)
+{
+    if (fread(buffer, 1, bytes, in) != bytes) {
+        fprintf(stderr, "Error reading source image.\n");
+        return false;
+    }
+    swap_words(buffer, bytes);
+    if (fwrite(buffer, 1, bytes, out) != bytes) {
+        perror("Error writing scratch image");
+        return false;
+    }
+    return true;
+}
 
-    FILE   *fin, *fout;
-    size_t file_size, record_size;
-    char   *name_in, *name_out;
-    char   sig_fwd [SIGNATURE_SIZE], sig_rev [SIGNATURE_SIZE];
-    char   hold, cylinder [CYLINDER_SIZE];
-    bool   identified = false, reversed = false, debug = false;
-    int    cyl, from_cyl, to_cyl, remap;
-    int    platter, cylinder_size, hole_size;
-    unsigned long i;
-
-
-/* Read the disc image filename. */
-
-    if (argc != 2) {
-        puts ("\nHPConvert version 1.1");
-        puts ("\nUsage: hpconvert <disc-image>");
-        return 1;
+static bool convert(FILE *in, FILE *out, int64_t size, int fixed_heads, bool from_simh)
+{
+    unsigned char buffer[CYLINDER_SIZE];
+    if (!fixed_heads) {
+        puts("Converting disc image.");
+        while (size > 0) {
+            size_t bytes = size > (int64_t)sizeof(buffer) ? sizeof(buffer) : (size_t)size;
+            if (!transfer(in, out, buffer, bytes))
+                return false;
+            size -= (int64_t)bytes;
         }
+        return true;
+    }
 
-    name_in = argv [1];
-
-/* Open the source image file. */
-
-    fin = fopen (name_in, "rb");
-
-    if (!fin) {
-        printf ("Error: cannot open %s\n", name_in);
-        return 1;
-        }
-
-/* Get the size of the image. */
-
-    fseek (fin, 0, SEEK_END);
-    file_size = ftell (fin);
-
-
-/* The blocks of a 7905 or 7906 image (as determined by the image file size)
-   will need to be rearranged.  Set "remap" to the number of surfaces that must
-   be remapped. */
-
-    if (file_size == HP7905_SIZE)
-        remap = 1;
-    else if (file_size == HP7906_SIZE)
-        remap = 2;
-    else
-        remap = 0;
-
-
-/* If the image is a 7905 or 7906, it must be remapped it for the target system.
-   To do that, check the OS signature to determine if it is in SIMH or HPDrive
-   format, and set the "reversed" flag if the signature bytes in the image are
-   reversed (this implies a platter-to-cylinder remapping of a 7905 or 7906
-   image. */
-
-    if (remap) {
-        rewind (fin);
-        file_size = fread (sig_fwd, 1, SIGNATURE_SIZE, fin);
-
-        for (i = 0; i < SIGNATURE_SIZE; i = i + 2) {
-            sig_rev [i]     = sig_fwd [i + 1];
-            sig_rev [i + 1] = sig_fwd [i];
-            }
-
-        for (i = 0; i < signature_count && identified == false; i++) {
-            reversed = strncmp (sig_rev, signatures [i], SIGNATURE_SIZE) == 0;
-            identified = reversed || strncmp (sig_fwd, signatures [i], SIGNATURE_SIZE) == 0;
-            }
-
-/* If the signature cannot be identified, then we do not know how to remap it,
-   so report the problem and exit. */
-
-        if (identified == false) {
-            printf ("Error: 790%i image OS signature not recognized.\n", remap + 4);
-            fclose (fin);
-            return 1;
-            }
-        }
-
-
-/* Generate a temporary filename for the converted image. */
-
-    name_out = tmpnam (NULL);
-
-    if (name_out == NULL) {
-        puts ("Error: cannot generate a temporary filename.");
-        fclose (fin);
-        return 1;
-        }
-
-/* Create the temporary target image. */
-
-    fout = fopen (name_out, "wb");
-
-    if (!fout) {
-        printf ("Error: cannot create %s\n", name_out);
-        fclose (fin);
-        return 1;
-        }
-
-/* Report the conversion that will be performed. */
-
-    if (remap)
-        printf ("Converting and remapping 790%i %s disc image to %s format.\n",
-                remap + 4,
-                format [reversed],
-                format [!reversed]);
-    else
-        puts ("Converting disc image.");
-
-
-/* Enable debugging output if stdout has been redirected to a file. */
-
-    debug = isatty (fileno (stdout)) == 0;
-
-
-/* Copy the source to the target image while swapping each byte pair.  If the
-   disc image is for a 7905 or 7906, remap from platter to cylinder mode (or
-   vice-versa if the source image is not reversed).
-
-   In a platter-mode image, the upper platter tracks appear in order before the
-   lower platter tracks.  For the 7906, the cylinder-head order of the tracks is
-   0-0, 0-1, 1-0, 1-1, ..., 410-0, 410-1, 0-2, 0-3, 1-2, 1-3, ..., 410-2, 410-3.
-   The 7905 order is the same, except that head 3 tracks are omitted.
-
-   In a cylinder-mode image, all tracks appear in cylinder-head order, i.e.,
-   0-0, 0-1, 0-2, 0-3, 1-0, 1-1, ..., 410-2, 410-3, for the 7906.
-
-   Remapping is performed in two passes, corresponding to the two platters.  In
-   the first pass, the source tracks corresponding to the upper platter are
-   spread (platter-to-cylinder) or condensed (cylinder-to-platter) as they are
-   copied to the target file.  In the second pass, the source tracks
-   corresponding to the lower platter are interleaved (platter-to-cylinder) or
-   appended (cylinder-to-platter) as they are copied to the target file.
-
-   In either case, the bytes of each 16-bit word are swapped before copying.
-*/
-
-    rewind (fin);
-
-/* If the image is not a 7905/06, simply swap each pair of bytes until EOF. */
-
-    if (!remap)
-        while (!feof (fin)) {
-            record_size = fread (cylinder, 1, CYLINDER_SIZE, fin);
-
-            for (i = 0; i < record_size; i = i + 2) {
-                hold = cylinder [i];
-                cylinder [i] = cylinder [i + 1];
-                cylinder [i + 1] = hold;
-                }
-
-            fwrite (cylinder, 1, record_size, fout);
-            }
-
-/* If the image is a 7905/06, remap the tracks and swap pairs of bytes.  Because
-   we know the disc type, we know the number of platters and cylinders present
-   in the image. */
-
-    else
-        for (platter = 0; platter < 2; platter++) {
-
-/* Calculate the number of bytes per cylinder for the current platter.  The
-   upper platter always has two tracks per cylinder.  The lower platter has
-   either one (7905) or two (7906) tracks per cylinder. */
-
-            if (platter == 0) {
-                cylinder_size = TRACK_SIZE * 2;
-                hole_size     = TRACK_SIZE * remap;
-                }
-            else {
-                cylinder_size = TRACK_SIZE * remap;
-                hole_size     = TRACK_SIZE * 2;
-                }
-
-/* Copy a platter. */
-
-            for (cyl = 0; cyl < 411; cyl++) {
-
-/* If stdout has been redirected, output the remapping information. */
-
-                if (debug) {
-                    from_cyl = ftell (fin) / TRACK_SIZE;
-                    to_cyl   = ftell (fout) / TRACK_SIZE;
-
-                    if (platter == 1 && remap == 1)
-                        printf ("track %i => %i\n", from_cyl, to_cyl);
-                    else
-                        printf ("track %i, %i => %i, %i\n",
-                                from_cyl, from_cyl + 1, to_cyl, to_cyl + 1);
-                    }
-
-/* Read a cylinder from the source location. */
-
-                record_size = fread (cylinder, 1, cylinder_size, fin);
-
-/* Swap the bytes. */
-
-                for (i = 0; i < record_size; i = i + 2) {
-                    hold = cylinder [i];
-                    cylinder [i] = cylinder [i + 1];
-                    cylinder [i + 1] = hold;
-                    }
-
-/* Write the cylinder to the target location. */
-
-                fwrite (cylinder, 1, record_size, fout);
-
-/* For platter-to-cylinder remapping, spread the tracks by seeking ahead in the
-   target file; this leaves room for the lower-platter tracks in between the
-   upper-platter tracks.  For cylinder-to-platter remapping, condense the
-   cylinders by seeking ahead in the source file to the next track on the
-   current platter. */
-
-                if (reversed)
-                    fseek (fout, hole_size, SEEK_CUR);
+    printf("Converting and remapping 790%d %s disc image to %s format.\n",
+           fixed_heads + 4, from_simh ? "SIMH" : "HPDrive", from_simh ? "HPDrive" : "SIMH");
+    bool debug = !image_isatty(image_fileno(stdout));
+    for (int platter = 0; platter < 2; ++platter) {
+        int heads = platter ? fixed_heads : 2;
+        for (int cyl = 0; cyl < CYLINDERS; ++cyl) {
+            int platter_track = (platter ? CYLINDERS * 2 : 0) + cyl * heads;
+            int cylinder_track = cyl * (2 + fixed_heads) + (platter ? 2 : 0);
+            int src = from_simh ? platter_track : cylinder_track;
+            int dst = from_simh ? cylinder_track : platter_track;
+            if (debug) {
+                if (heads == 1)
+                    printf("track %d => %d\n", src, dst);
                 else
-                    fseek (fin, hole_size, SEEK_CUR);
-                }
-
-
-/* End of the current platter.  For platter-to-cylinder remapping, reposition
-   the target file to the first "hole" left for the lower-platter tracks.  For
-   cylinder-to-platter remapping, reposition the source file to access the first
-   lower-platter tracks. */
-
-            if (reversed)
-                fseek (fout, cylinder_size, SEEK_SET);
-            else
-                fseek (fin, cylinder_size, SEEK_SET);
+                    printf("track %d, %d => %d, %d\n", src, src + 1, dst, dst + 1);
             }
-
-
-/* Close the files. */
-
-    fclose (fin);
-    fclose (fout);
-
-
-/* Delete the original file and replace it by the reversed file. */
-
-    if (unlink (name_in)) {
-        puts ("Error: cannot replace original file, which is unchanged.");
-        unlink (name_out);
-        return 1;
+            if (image_seek(in, (int64_t)src * TRACK_SIZE, SEEK_SET) != 0 ||
+                image_seek(out, (int64_t)dst * TRACK_SIZE, SEEK_SET) != 0) {
+                perror("Error positioning disc image");
+                return false;
+            }
+            if (!transfer(in, out, buffer, (size_t)heads * TRACK_SIZE))
+                return false;
         }
+    }
+    return true;
+}
 
-    else if (rename (name_out, name_in)) {
-        printf ("Error: cannot rename temporary file %s.\n", name_out);
+int main(int argc, char **argv)
+{
+    if (argc != 2) {
+        puts("\nHPConvert version 1.1");
+        puts("\nUsage: hpconvert <disc-image>");
         return 1;
+    }
+    const char *path = argv[1];
+#ifdef _WIN32
+    FILE *in = _fsopen(path, "rb", _SH_DENYWR);
+#else
+    FILE *in = fopen(path, "rb");
+#endif
+    if (!in) {
+        perror(path);
+        return 1;
+    }
+    int64_t size;
+    if (image_seek(in, 0, SEEK_END) != 0 || (size = image_tell(in)) < 0 ||
+        image_seek(in, 0, SEEK_SET) != 0) {
+        perror(path);
+        fclose(in);
+        return 1;
+    }
+#ifdef _WIN32
+    BY_HANDLE_FILE_INFORMATION info;
+    HANDLE handle = (HANDLE)_get_osfhandle(_fileno(in));
+    if (GetFileType(handle) != FILE_TYPE_DISK || !GetFileInformationByHandle(handle, &info) ||
+        (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_READONLY))) {
+        fprintf(stderr, "Error: a writable regular disc image is required.\n");
+        fclose(in);
+        return 1;
+    }
+#else
+    struct stat info;
+    if (fstat(fileno(in), &info) != 0 || !S_ISREG(info.st_mode)) {
+        fprintf(stderr, "Error: a regular disc image is required.\n");
+        fclose(in);
+        return 1;
+    }
+#endif
+    int fixed_heads = size == HP7905_SIZE ? 1 : size == HP7906_SIZE ? 2 : 0;
+    int format = fixed_heads ? source_format(in) : 0;
+    if (format < 0) {
+        fprintf(stderr, "Error: 790%d image OS signature not recognized or unreadable.\n", fixed_heads + 4);
+        fclose(in);
+        return 1;
+    }
+    char *scratch = NULL;
+    FILE *out = open_scratch(path, &scratch);
+    if (!out) {
+        perror("Cannot create scratch image");
+        fclose(in);
+        return 1;
+    }
+    bool ok = convert(in, out, size, fixed_heads, format == 1);
+#ifndef _WIN32
+    if (ok && fchmod(fileno(out), info.st_mode & 0777) != 0) { perror(scratch); ok = false; }
+#endif
+    if (ok && (fflush(out) != 0 || image_sync(image_fileno(out)) != 0)) { perror(scratch); ok = false; }
+    if (fclose(out) != 0) { perror(scratch); ok = false; }
+    if (fclose(in) != 0) { perror(path); ok = false; }
+    if (ok) {
+#ifdef _WIN32
+        if (!MoveFileExA(scratch, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            fprintf(stderr, "Cannot replace original file (Windows error %lu).\n",
+                    (unsigned long)GetLastError());
+            ok = false;
         }
-
-
-/* Return success. */
-
-    return 0;
+#else
+        if (rename(scratch, path) != 0) { perror(path); ok = false; }
+#endif
+    }
+    if (!ok && remove(scratch) != 0)
+        perror(scratch);
+    free(scratch);
+    return ok ? 0 : 1;
 }
