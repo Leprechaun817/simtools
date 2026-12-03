@@ -5,7 +5,7 @@ BIN=/usr/local/bin
 INSTALL=install
 CC=gcc
 
-$(TOOL): $(TOOL).c
+$(TOOL): $(TOOL).c ../../converters/support/tape_frame.h
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $(TOOL) $(TOOL).c $(LDLIBS)
 
 .PHONY: clean install uninstall

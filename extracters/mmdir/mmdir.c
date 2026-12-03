@@ -23,83 +23,70 @@
    be used in advertising or otherwise to promote the sale, use or other dealings
    in this Software without prior written authorization from Robert M Supnik.
 */
-#include <stddef.h>
-#include <stdlib.h>
-#include <stdio.h>
+#include <inttypes.h>
 #include <string.h>
-#include <errno.h>
-#include <limits.h>
+#include "../../converters/support/tape_frame.h"
 
-int main (int argc, char *argv[])
+static unsigned be24(const unsigned char *p)
 {
-int obj, i, k, fc, rc, tpos, sa, ea, fr, fq;
-unsigned char b[53];
-unsigned char bca[4];
-unsigned int bc;
-int preveof;
-FILE *ifile;
-#define MAXRLNT 65536
+    return ((unsigned)p[0] << 16) | ((unsigned)p[1] << 8) | p[2];
+}
 
-if ((argc < 2) || (argv[0] == NULL)) {
-	printf ("Usage is: verb file [file...]\n");
-	exit (0);  }
+static void entry(uint64_t file, const unsigned char *b)
+{
+    printf("%3" PRIu64 " %.3s 06-%.3s", file, b, b + 3);
+    if (b[27] >> 4) printf("F0%X", b[27] >> 4);
+    else printf("   ");
+    printf("R%.2s%.2s %.2s  %.10s%.22s  %06X %06X %X\n", b+6, b+25, b+28,
+           b+8, b+30, be24(b+18), be24(b+21), b[27] & 15);
+}
 
-for (i = 1; i < argc; i++) {
-	ifile = fopen (argv[i], "rb");
-	if (ifile == NULL) {
-	    printf ("Error opening file: %s\n", argv[i]);
-	    return 0;  }
-	printf ("Processing input file %s\n", argv[i]);
-	tpos = 0; rc = 1; fc = 0; preveof = 0;
-	for (;;) {
-	    fseek (ifile, tpos, SEEK_SET);
-	    k = fread (bca, 1, 4, ifile);
-	    bc = (((unsigned int) bca[3]) << 24) | (((unsigned int) bca[2]) << 16) |
-		(((unsigned int) bca[1]) << 8) | ((unsigned int) bca[0]);
-	    if ((k == 0) || (bc == 0xFFFFFFFF)) {
-		printf ("End of physical tape\n");
-		break;  }
-	    if (bc & 0x80000000) {
-		printf ("Error marker at record %d\n", rc);
-		bc = bc & ~0x80000000;  }
-	    if (bc == 0) {
-		if (preveof) {
-		    printf ("End of logical tape\n");
-		    break;  }
-		preveof = 1;
-		fc++; obj++;
-		rc = 1;
-		tpos = tpos + 4;  }
-	    else if (bc > MAXRLNT) {
-		printf ("Invalid record length %d, terminating\n", bc);
-		break;  }
-	    else {
-		tpos = tpos + 8 + ((bc + 1) & ~1);
-		preveof = 0;
-		if (fc && (rc == 1)) {
-		    if (bc != 52) {
-			printf ("Invalid record length %d, terminating\n", bc);
-			break;  }
-		    fread (b, 1, 52, ifile);
-		    sa = (((unsigned int) b[18]) << 16) |
-			(((unsigned int) b[19]) << 8) | ((unsigned int) b[20]);
-		    ea = (((unsigned int) b[21]) << 16) |
-			(((unsigned int) b[22]) << 8) | ((unsigned int) b[23]);
-		    fr = b[27] >> 4;
-		    fq = b[27] & 0xF;
-		    printf ("%3d %c%c%c 06-%c%c%c", fc,
-			b[0], b[1], b[2], b[3], b[4], b[5]);
-		    if (fr) printf ("F0%X", fr);
-		    else printf ("   ");
-		    printf ("R%c%c%c%c %c%c  ",
-			b[6], b[7], b[25], b[26], b[28], b[29]);
-		    b[18] = b[51] = b[52] = 0;
-		    printf ("%s%s  %06X %06X %X\n",
-			&b[8], &b[30], sa, ea, fq);
-		    }
-		rc++;  }
-	    }
-	fclose (ifile);
-	}
-return 0;
+static int directory(FILE *in, int padded)
+{
+    unsigned char b[65536];
+    uint64_t file = 0, record = 1;
+    int marked = 0, errors = 0;
+    for (;;) {
+        struct frame frame;
+        switch (frame_read(in, padded, b, sizeof b, &frame)) {
+        case FRAME_BAD:
+            fprintf(stderr, "mmdir: %s at file %" PRIu64 " record %" PRIu64 "\n",
+                    frame.error, file, record);
+            return 1;
+        case FRAME_EOF: case FRAME_EOM:
+            puts("End of physical tape"); return errors;
+        case FRAME_GAP: continue;
+        case FRAME_MARK:
+            if (marked) { puts("End of logical tape"); return errors; }
+            marked = 1; ++file; record = 1; break;
+        case FRAME_DATA:
+            if (frame.flagged) {
+                printf("Error marker at record %" PRIu64 "\n", record);
+                errors = 1;
+            }
+            if (file && record == 1) {
+                if (frame.length != 52) {
+                    fprintf(stderr, "mmdir: expected a 52-byte directory header at file %" PRIu64 "\n", file);
+                    return 1;
+                }
+                entry(file, b);
+            }
+            marked = 0; ++record; break;
+        }
+    }
+}
+
+int main(int argc, char **argv)
+{
+    int first = 1, padded = 1, status = 0;
+    if (argc > 1 && !strcmp(argv[1], "-e11")) { ++first; padded = 0; }
+    if (argc <= first) { fputs("usage: mmdir [-e11] file [file ...]\n", stderr); return 1; }
+    for (int i = first; i < argc; ++i) {
+        FILE *in = fopen(argv[i], "rb");
+        if (!in) { perror(argv[i]); status = 1; continue; }
+        printf("Processing input file %s\n", argv[i]);
+        status |= directory(in, padded);
+        if (fclose(in)) status = 1;
+    }
+    return fflush(stdout) || ferror(stdout) ? 1 : status;
 }
