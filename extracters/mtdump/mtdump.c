@@ -27,122 +27,122 @@
    30-Aug-06    JDB     Added erase gap support
 */
 
-#include <stddef.h>
-#include <stdlib.h>
-#include <stdio.h>
+#include <ctype.h>
+#include <inttypes.h>
 #include <string.h>
-#include <errno.h>
-#include <limits.h>
+#include "../../converters/support/tape_frame.h"
+#include "../../converters/support/tpc_io.h"
 
-#define F_STD	0
-#define F_E11	1
-#define F_TPC	2
-#define F_TPF	3
+enum format { SIMH, E11, TPC, P7B, P7B_LEGACY };
+enum { MAX_RECORD = 65536 };
 
-int main (int argc, char *argv[])
+static enum frame_kind tpc_record(FILE *in, unsigned char *data, struct frame *f)
 {
-int obj, i, k, fc, rc, tpos;
-unsigned int bc = 0, fmt, rlntsiz;
- unsigned char *s;
- unsigned char bca[4] = { 0,0,0,0 };
-int preveof, gapcount, gpos = 0, gincr;
-FILE *ifile;
-#define MAXRLNT 65536
+    *f = (struct frame){0};
+    enum word_status rc = tape_get_word(in, 2, &f->length);
+    if (rc == WORD_EOF) return FRAME_EOF;
+    if (rc != WORD_OK) return frame_bad(f, "short TPC header");
+    f->bytes = 2;
+    if (!f->length) return FRAME_MARK;
+    unsigned size = (f->length + 1u) & ~1u;
+    size_t n = fread(data, 1, size, in);
+    if (!n && f->length == UINT16_MAX && feof(in) && !ferror(in)) return FRAME_EOM;
+    if (n != size) return frame_bad(f, "short TPC record or alignment byte");
+    f->bytes += size;
+    return FRAME_DATA;
+}
 
-if ((argc < 2) || (argv[0] == NULL)) {
-	printf ("Usage is: mtdump {-secf} file [file...]\n");
-	exit (0);  }
+static enum frame_kind p7b_record(FILE *in, int legacy, struct frame *f)
+{
+    *f = (struct frame){0};
+    int first = fgetc(in);
+    if (first == EOF) return ferror(in) ? frame_bad(f, "input error") : FRAME_EOF;
+    if (legacy && !(first & 0x80)) return frame_bad(f, "missing P7B start of record");
+    int c = first, mark = 1;
+    do {
+        if ((c & 0x7f) != (legacy ? 0x4f : 0x0f)) mark = 0;
+        if (++f->length > MAX_RECORD) return frame_bad(f, "P7B record too long");
+        c = fgetc(in);
+    } while (c != EOF && !(c & 0x80));
+    if (c == EOF) {
+        if (ferror(in)) return frame_bad(f, "input error");
+        if (legacy)
+            return f->length == 1 ? FRAME_EOF : frame_bad(f, "missing final P7B delimiter");
+    } else if (ungetc(c, in) == EOF) return frame_bad(f, "cannot retain P7B delimiter");
+    f->bytes = f->length;
+    return mark && (!legacy || f->length == 1) ? FRAME_MARK : FRAME_DATA;
+}
 
-s = argv[1];
-if ((s != NULL) && (*s++ == '-')) {
-	++argv; --argc;
-	switch (*s) {
- 	case 'S': case 's':
-	    fmt = F_STD; rlntsiz = 4; break;
-	case 'E': case 'e':
-	    fmt = F_E11; rlntsiz = 4; break;
-        case 'C': case 'c':
-	    fmt = F_TPC; rlntsiz = 2; break;
-            /*	case 'F': case 'f': */
-/*	    fmt = F_TPF; break; */
-	default:
-	    fprintf (stderr, "Bad option %c\n", *s);
-	    return 0;
-	    }
-	}
-else {	fmt = F_STD;
-	rlntsiz = 4;  }
+static int dump(FILE *in, enum format format)
+{
+    uint64_t obj = 1, file = 1, record = 1, pos = 0, gap = 0;
+    unsigned char data[MAX_RECORD];
+    int previous_mark = 0, status = 0;
+    puts("Processing tape file 1");
+    for (;;) {
+        struct frame f;
+        enum frame_kind kind;
+        if (format == TPC) kind = tpc_record(in, data, &f);
+        else if (format == P7B || format == P7B_LEGACY) kind = p7b_record(in, format == P7B_LEGACY, &f);
+        else kind = frame_read(in, format == SIMH, data, sizeof data, &f);
+        if (kind == FRAME_GAP) { gap += f.bytes; pos += f.bytes; continue; }
+        if (gap) {
+            printf("Obj %" PRIu64 ", position %" PRIu64 ", erase gap, length = %" PRIu64
+                   " (0x%" PRIX64 ")\n", obj++, pos-gap, gap, gap);
+            gap = 0;
+        }
+        if (kind == FRAME_BAD) {
+            fprintf(stderr, "mtdump: %s at position %" PRIu64 "\n", f.error, pos);
+            return 1;
+        }
+        if (kind == FRAME_EOF || kind == FRAME_EOM) { puts("End of physical tape"); return status; }
+        if (f.flagged) { printf("Error marker at record %" PRIu64 "\n", record); status = 1; }
+        if (kind == FRAME_MARK) {
+            if (previous_mark) {
+                printf("Obj %" PRIu64 ", position %" PRIu64 ", end of logical tape\n", obj, pos);
+                return status;
+            }
+            printf("Obj %" PRIu64 ", position %" PRIu64 ", end of tape file %" PRIu64 "\n", obj, pos, file++);
+            previous_mark = 1;
+            record = 1;
+        } else {
+            if (previous_mark) printf("Processing tape file %" PRIu64 "\n", file);
+            previous_mark = 0;
+            printf("Obj %" PRIu64 ", position %" PRIu64 ", record %" PRIu64
+                   ", length = %" PRIu32 " (0x%" PRIX32 ")\n", obj, pos, record++, f.length, f.length);
+        }
+        ++obj; pos += f.bytes;
+    }
+}
 
-for (i = 1; i < argc; i++) {
-	ifile = fopen (argv[i], "rb");
-	if (ifile == NULL) {
-	    printf ("Error opening file: %s\n", argv[i]);
-	    exit (0);  }
-	printf ("Processing input file %s\n", argv[i]);
-	tpos = 0; rc = 1; fc = 1; preveof = 0; gapcount = 0;
-	printf ("Processing tape file %d\n", fc);
-	for (obj = 1;;) {
-	    fseek (ifile, tpos, SEEK_SET);
-	    k = fread (bca, 1, rlntsiz, ifile);
-	    switch (fmt) {
-	    case F_STD: case F_E11:
-		bc = (((unsigned int) bca[3]) << 24) | (((unsigned int) bca[2]) << 16) |
-		    (((unsigned int) bca[1]) << 8) | ((unsigned int) bca[0]);
-		break;
-	    case F_TPC:
-		bc = (((unsigned int) bca[1]) << 8) | ((unsigned int) bca[0]);
-	        break;
-		}
-
-        if (k && ((bc == 0xFFFFFFFE) | (bc == 0xFFFEFFFF))) {
-            if (gapcount == 0)
-                gpos = tpos;
-            gincr = (bc == 0xFFFFFFFE ? 4 : 2);
-            gapcount = gapcount + gincr;
-            tpos = tpos + gincr;
-            continue;  }
-        else if (gapcount) {
-            printf ("Obj %d, position %d, erase gap, length = %d (0x%X)\n",
-                obj, gpos, gapcount, gapcount);
-            obj++;
-            gapcount = 0;  }
-
-	    if ((k == 0) || (bc == 0xFFFFFFFF)) {
-		printf ("End of physical tape\n");
-		break;  }
-	    if (bc & 0x80000000) {
-		printf ("Error marker at record %d\n", rc);
-		bc = bc & ~0x80000000;  }
-	    if (bc == 0) {
-		if (preveof) {
-		    printf ("Obj %d, position %d, end of logical tape\n", obj, tpos);
-		    break;  }
-		preveof = 1;
-		printf ("Obj %d, position %d, end of tape file %d\n", obj, tpos, fc);
-		fc++; obj++;
-		rc = 1;
-		tpos = tpos + rlntsiz;  }
-	    else if (bc > MAXRLNT) {
-		printf ("Invalid record length %d, terminating dump\n", bc);
-		break;  }
-	    else {
-		if (preveof) printf ("Processing tape file %d\n", fc);
-		preveof = 0;
-		printf ("Obj %d, position %d, record %d, length = %d (0x%X)\n",
-		    obj, tpos, rc, bc, bc);
-		rc++; obj++;
-		switch (fmt) {
-		case F_STD:
-		    tpos = tpos + 8 + ((bc + 1) & ~1); break;
-		case F_E11:
-		    tpos = tpos + 8 + bc; break;
-		case F_TPC:
-		    tpos = tpos + 2 + ((bc + 1) & ~1); break;
-		    }
-		}
-	    }
-	fclose (ifile);
-	}
-
-return 0;
+int main(int argc, char **argv)
+{
+    enum format format = SIMH;
+    int first = 1, status = 0;
+    if (argc > 1 && argv[1][0] == '-') {
+        if (!strcmp(argv[1], "--p7b-legacy")) format = P7B_LEGACY;
+        else {
+            if (strlen(argv[1]) != 2) goto usage;
+            switch (tolower((unsigned char)argv[1][1])) {
+            case 's': break;
+            case 'e': format = E11; break;
+            case 'c': format = TPC; break;
+            case 'p': format = P7B; break;
+            default: goto usage;
+            }
+        }
+        ++first;
+    }
+    if (argc <= first) goto usage;
+    for (int i = first; i < argc; ++i) {
+        FILE *in = fopen(argv[i],"rb");
+        if (!in) { perror(argv[i]); status = 1; continue; }
+        printf("Processing input file %s\n", argv[i]);
+        status |= dump(in, format);
+        if (fclose(in)) status = 1;
+    }
+    return fflush(stdout) || ferror(stdout) ? 1 : status;
+usage:
+    fputs("usage: mtdump [-s|-e|-c|-p|--p7b-legacy] file [file ...]\n", stderr);
+    return 1;
 }
