@@ -2,11 +2,15 @@
    See "usage" function below.
 */
 
-#include <stdio.h>
+#include <errno.h>
+#include <inttypes.h>
+#include <stdlib.h>
+#include <string.h>
+#include "../../converters/support/tape_frame.h"
 
 /* From i1401_dat.h: */
 
-char bcd_to_ascii_old[64] = {
+static const char bcd_to_ascii_old[64] = {
     ' ',   '1',   '2',   '3',   '4',   '5',   '6',   '7',
     '8',   '9',   '0',   '#',   '@',   ':',   '>',   '(',
     '^',   '/',   'S',   'T',   'U',   'V',   'W',   'X',
@@ -17,25 +21,25 @@ char bcd_to_ascii_old[64] = {
     'H',   'I',   '?',   '.',   ')',   '[',   '<',   '"'
     };
 
-char bcd_to_ascii_a[64] = {
-    ' ',   '1',   '2',   '3',   '4',   '5',   '6',   '7',  
-    '8',   '9',   '0',   '#',   '@',   ':',   '>',   '{',  
-    '^',   '/',   'S',   'T',   'U',   'V',   'W',   'X',  
-    'Y',   'Z',   '|',   ',',   '%',   '~',   '\\',  '"',  
-    '-',   'J',   'K',   'L',   'M',   'N',   'O',   'P',  
-    'Q',   'R',   '!',   '$',   '*',   ']',   ';',   '_',  
-    '&',   'A',   'B',   'C',   'D',   'E',   'F',   'G',  
+static const char bcd_to_ascii_a[64] = {
+    ' ',   '1',   '2',   '3',   '4',   '5',   '6',   '7',
+    '8',   '9',   '0',   '#',   '@',   ':',   '>',   '{',
+    '^',   '/',   'S',   'T',   'U',   'V',   'W',   'X',
+    'Y',   'Z',   '|',   ',',   '%',   '~',   '\\',  '"',
+    '-',   'J',   'K',   'L',   'M',   'N',   'O',   'P',
+    'Q',   'R',   '!',   '$',   '*',   ']',   ';',   '_',
+    '&',   'A',   'B',   'C',   'D',   'E',   'F',   'G',
     'H',   'I',   '?',   '.',   ')',   '[',   '<',   '}'
     };
 
-char bcd_to_ascii_h[64] = {
-    ' ',   '1',   '2',   '3',   '4',   '5',   '6',   '7',  
-    '8',   '9',   '0',   '=',   '\'',  ':',   '>',   '{',  
-    '^',   '/',   'S',   'T',   'U',   'V',   'W',   'X',  
-    'Y',   'Z',   '|',   ',',   '(',   '~',   '\\',  '"',  
-    '-',   'J',   'K',   'L',   'M',   'N',   'O',   'P',  
-    'Q',   'R',   '!',   '$',   '*',   ']',   ';',   '_',  
-    '+',   'A',   'B',   'C',   'D',   'E',   'F',   'G',  
+static const char bcd_to_ascii_h[64] = {
+    ' ',   '1',   '2',   '3',   '4',   '5',   '6',   '7',
+    '8',   '9',   '0',   '=',   '\'',  ':',   '>',   '{',
+    '^',   '/',   'S',   'T',   'U',   'V',   'W',   'X',
+    'Y',   'Z',   '|',   ',',   '(',   '~',   '\\',  '"',
+    '-',   'J',   'K',   'L',   'M',   'N',   'O',   'P',
+    'Q',   'R',   '!',   '$',   '*',   ']',   ';',   '_',
+    '+',   'A',   'B',   'C',   'D',   'E',   'F',   'G',
     'H',   'I',   '?',   '.',   ')',   '[',   '<',   '}'
     };
 
@@ -45,140 +49,131 @@ char bcd_to_ascii_h[64] = {
 #define BCD_ALT         020
 #define BCD_WM          035
 
-size_t read_len ( FILE* fi )
-/* Read a little-endian four-byte number */
-{ unsigned char c;      /* A Character from the file */
-  size_t i;
-  size_t n;             /* the number */
-  if ( fread ( &c, 1, 1, fi ) == 0 )
-    return (0);
-  n = c; i = 256;
-  if ( fread ( &c, 1, 1, fi ) == 0 )
-    return (0);
-  n += i*c;
-  i *= 256;
-  if ( fread ( &c, 1, 1, fi ) == 0 )
-    return (0);
-  n += i*c;
-  i *= 256;
-  if ( fread ( &c, 1, 1, fi ) == 0 )
-    return (0);
-  n += i*c;
-  i *= 256;
-  return (n);
-}
+struct options {
+    int all, marks, padded;
+    uint64_t files;
+    const char *table;
+};
 
-void usage ( char* argv[] )
-{ printf ( "Usage: %s [options] <input_file>\n", argv[0] );
-  printf ( " Options: -w to print word marks on a separate line)\n" );
-  printf ( "          -# number of 'files' to print (default 1)\n");
-  printf ( "          -a print all of each record, including blank lines,\n");
-  printf ( "             which are otherwise suppressed (except for the last one)\n");
-  printf ( "          -e E11 format, i.e., don't require even-length records\n" );
-  printf ( "          -h Use the H (Fortran) print arrangement\n");
-  printf ( "          -o Use the 'old simh' print arrangement\n");
-}
-
-int main ( int argc, char* argv[] )
-{ FILE* fi;
-  int all;              /* "print all of a record, even blank lines" */
-  char* bcd_to_ascii;   /* Translation table, ..._a or ..._h */
-  int cl;               /* Command line argument index */
-  int dowm;             /* "do word marks" */
-  int even;             /* Require even-length records */
-  int i, j;             /* Subscript, loop inductor */
-  int nb;               /* Number of characters in print buffer so far */
-  int nf, nft;          /* Number of "files" */
-  int np;               /* Number of characters processed so far */
-  int nr;               /* Number of records dumped so far */
-  char pr[101];         /* Buffer to print tape contents */
-  size_t recsiz, recsiz2;    /* Record size before, after */
-  char wm[101];         /* Buffer to print word marks */
-
-  if ( argc < 2 )
-  { usage( argv );
-    return(1);
-  }
-
-  all = 0;
-  bcd_to_ascii = bcd_to_ascii_a;
-  dowm = 0;
-  even = 1;
-  nf = 1;
-  for ( cl=1; cl<=argc; cl++ )
-  { if ( argv[cl][0] != '-' ) break;
-    if ( argv[cl][1] == 'w' ) dowm = 1;
-    else if ( argv[cl][1] == 'a' ) all = 1;
-    else if ( argv[cl][1] == 'e' ) even = 0;
-    else if ( argv[cl][1] == 'h' ) bcd_to_ascii = bcd_to_ascii_h;
-    else if ( argv[cl][1] == 'o' ) bcd_to_ascii = bcd_to_ascii_old;
-    else if ( sscanf(argv[cl], "%d", &nft ) ) nf = -nft;
-    else
-    { usage ( argv );
-      return(1);
+static void heading(uint64_t file, uint64_t limit)
+{
+    char ruler[101];
+    memset(ruler, '.', 100);
+    ruler[100] = 0;
+    for (int n = 5; n <= 100; n += 5) {
+        int i = n, v = n;
+        do { ruler[--i] = (char)('0' + v%10); v /= 10; } while (v);
     }
-  }
+    if (limit > 1) printf("File %" PRIu64 "\n", file);
+    printf("       %s\n", ruler);
+}
 
-  fi = fopen ( argv[cl], "r" );
-  if ( fi == NULL )
-  { printf ( "Unable to open %s\n", argv[cl] );
-    return(2);
-  }
-  bcd_to_ascii[BCD_BLANK] = bcd_to_ascii[BCD_ALT]; /* use '^' for blank */
-  nft = 1;
-  if ( nf > 1 ) printf ( "File %d\n", nft );
-  while ( nf > 0 )
-  { nf--;
-    for ( np=0; np<100; pr[np++]='.' ); 
-    pr[100] = '\0';
-    for ( np=5; np<=100; np+=5 )    /* Print a row of dots and column numbers */
-      for ( nb=1, i=np; i>0; i/=10, nb++ ) pr[np-nb] = '0' + ( i%10 );
-    printf ( "       %s\n", pr );
-    nr = 0;
-    while ( (recsiz = read_len ( fi )) )
-    { nb = 1;
-      nr++;
-      i = recsiz;
-      while ( i )
-      { for ( np=0; np<101; pr[np]='^',wm[np++]=' ') ; /* Clear buffers */
-        for ( np=0; i>0 && np<100; np++ )
-        { if ( fread ( &pr[np], 1, 1, fi ) <= 0 )
-          { printf ( "Error reading %s\n", argv[cl] );
-            return(3);
-          }
-          i--;
-          pr[np] = bcd_to_ascii[(unsigned int)pr[np]];
-          if ( dowm )
-            if ( pr[np] == bcd_to_ascii[BCD_WM] ) wm[np--] = '1';
+static void print_row(const struct options *opt, unsigned start, uint64_t record,
+                      char *text, char *marks, unsigned n, int last)
+{
+    text[n] = marks[n] = 0;
+    if (start != 1 && !last && !opt->all && strspn(text,"^") == n && !strchr(marks,'1')) return;
+    printf("%5u: %s",start,text);
+    if (start == 1) printf("%*s   Record %" PRIu64,100-(int)n,"",record);
+    putchar('\n');
+    if (opt->marks) {
+        while (n && marks[n-1] == ' ') --n;
+        marks[n] = 0;
+        printf("       %s\n", marks);
+    }
+}
+
+static void show_record(const struct options *opt, const unsigned char *data,
+                        uint32_t length, uint64_t record)
+{
+    char text[101], marks[101];
+    unsigned start = 1, n = 0;
+    int pending = 0;
+    for (uint32_t i = 0; i < length; ++i) {
+        unsigned code = data[i] & 077;
+        /* IBM 1401 load mode uses one prefix for the next character. A second
+           consecutive prefix is itself a literal, word-marked character. */
+        if (opt->marks && code == BCD_WM && !pending) { pending = 1; continue; }
+        if (n == 100) {
+            print_row(opt, start, record, text, marks, n, 0);
+            start += 100; n = 0;
         }
-        for ( j=np--; j>=0 && pr[j] == bcd_to_ascii[BCD_ALT] && 
-                              wm[j] == ' '; j-- ) ;
-        if ( ( j >= 0 ) || ( nb == 1 ) || all || ( i == 0 ) )
-        { printf ( "%5d: ", nb );
-          pr[np+1] = '\0';
-          printf ( "%s", pr );
-          if ( nb == 1 )
-          { for ( j=np ; j++<100 ; printf ( " " ) ) ;
-            printf ( "  Record %d", nr );
-          }
-          printf ( "\n" );
-          if ( dowm )
-          { for ( ; np >= 0 && wm[np] == ' '; np-- );
-            wm[++np] = '\0';
-            printf ( "       %s\n", wm );
-          }
-        } 
-        nb += 100;
-      }
-      if ( (recsiz & 1) && even ) fread ( pr, 1, 1, fi );
-      recsiz2 = read_len ( fi );
-      if ( recsiz2 != recsiz )
-      { printf("Unequal starting and ending record sizes: %d != %d\n",
-          recsiz, recsiz2);
-        return(4);
-      }
+        text[n] = opt->table[code == BCD_BLANK ? BCD_ALT : code];
+        marks[n++] = pending ? '1' : ' ';
+        pending = 0;
     }
-    if ( nf > 0 ) printf ( "File %d\n", ++nft );
-  }
-  return(0);
+    print_row(opt, start, record, text, marks, n, 1);
+}
+
+static int dump(FILE *in, const struct options *opt)
+{
+    enum { MAX_LENGTH = 0xffffff }; /* standard SIMH record length field */
+    unsigned char *data = malloc(MAX_LENGTH);
+    if (!data) { perror("tpdump"); return 3; }
+    uint64_t file = 1, record = 0;
+    int marked = 0, status = 0;
+    heading(file,opt->files);
+    for (;;) {
+        struct frame frame;
+        enum frame_kind kind = frame_read(in,opt->padded,data,MAX_LENGTH,&frame);
+        if (kind == FRAME_BAD) {
+            fprintf(stderr,"tpdump: %s in tape file %" PRIu64 "\n",frame.error,file);
+            status = strstr(frame.error,"trailer") ? 4 : 3;
+            break;
+        }
+        if (kind == FRAME_EOM || kind == FRAME_EOF) break;
+        if (kind == FRAME_GAP) continue;
+        if (kind == FRAME_MARK) {
+            if (marked || file == opt->files) break;
+            marked = 1;
+            continue;
+        }
+        if (marked) { heading(++file,opt->files); record = 0; marked = 0; }
+        ++record;
+        if (frame.flagged) {
+            fprintf(stderr,"tpdump: error marker in file %" PRIu64 " record %" PRIu64 "\n",file,record);
+            status = 3;
+        }
+        show_record(opt,data,frame.length,record);
+    }
+    free(data);
+    return status;
+}
+
+static int usage(void)
+{
+    fputs("usage: tpdump [-w] [-a] [-e] [-h|-o] [-NUMBER] tape\n"
+          "  -w  print word marks below characters\n"
+          "  -a  print intermediate all-blank rows\n"
+          "  -e  unpadded E11 records (default: SIMH)\n"
+          "  -h  H/Fortran arrangement; -o  old SIMH arrangement\n"
+          "  -NUMBER  maximum number of tape files (default: 1)\n",stderr);
+    return 1;
+}
+
+int main(int argc, char **argv)
+{
+    struct options opt = {0,0,1,1,bcd_to_ascii_a};
+    int i = 1;
+    for (; i < argc && argv[i][0] == '-'; ++i) {
+        const char *s = argv[i] + 1;
+        if (!strcmp(s,"-")) { ++i; break; }
+        if (*s >= '0' && *s <= '9') {
+            char *end;
+            errno = 0;
+            opt.files = strtoull(s,&end,10);
+            if (errno || *end) return usage();
+        } else if (!strcmp(s,"a")) opt.all = 1;
+        else if (!strcmp(s,"w")) opt.marks = 1;
+        else if (!strcmp(s,"e")) opt.padded = 0;
+        else if (!strcmp(s,"h")) opt.table = bcd_to_ascii_h;
+        else if (!strcmp(s,"o")) opt.table = bcd_to_ascii_old;
+        else return usage();
+    }
+    if (argc-i != 1) return usage();
+    FILE *in = fopen(argv[i],"rb");
+    if (!in) { perror(argv[i]); return 2; }
+    int rc = opt.files ? dump(in,&opt) : 0;
+    if (fclose(in) || fflush(stdout) || ferror(stdout)) return 3;
+    return rc;
 }
