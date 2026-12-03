@@ -26,46 +26,30 @@
    written authorization from both the author and Compaq Computer Corporation.
 */
 
-#include <stddef.h>
+#include "../support/tape_convert.h"
 #include <stdlib.h>
-#include <stdio.h>
-#include <string.h>
-#define FLPSIZ 65536
-int main (int argc, char *argv[])
+
+static int strip_header(const char *name, FILE *in, FILE *out, size_t unused)
 {
-int i, k, bc;
-unsigned char buf[FLPSIZ];
-char *ppos, oname[256];
-FILE *ifile, *ofile;
-
-if ((argc < 2) || (argv[0] == NULL)) {
-	printf ("Usage is: verb file [file...]\n");
-	exit (0);  }
-
-for (i = 1; i < argc; i++) {
-	strcpy (oname, argv[i]);
-	if ((ppos = strrchr (oname, '.')))
-		strcpy (ppos, ".new");
-	else
-		strcat (oname, ".new");
-	ifile = fopen (argv[i], "rb");
-	if (ifile == NULL) {
-		printf ("Error opening file: %s\n", argv[i]);
-		exit (0);  }
-	ofile = fopen (oname, "wb");
-	if (ofile == NULL) {
-		printf ("Error opening file: %s\n", oname);
-		exit (0);  }
-
-	printf ("Processing file %s\n", argv[i]);
-	fread (&bc, sizeof (int), 1, ifile);
-	for (;;) {
-		k = fread (buf, sizeof (char), FLPSIZ, ifile);
-		if (k == 0) break;
-		fwrite (buf, sizeof (char), k, ofile);  }
-	fclose (ifile);
-	fclose (ofile);
+    unsigned char data[65536];
+    (void)unused;
+    printf("Processing file %s\n", name);
+    if (fread(data, 1, 4, in) != 4) {
+        fprintf(stderr, "%s: incomplete four-byte Litt header\n", name);
+        return 0;
+    }
+    size_t n;
+    while ((n = fread(data, 1, sizeof(data), in)) != 0)
+        if (fwrite(data, 1, n, out) != n)
+            return 0;
+    return !ferror(in);
 }
 
-exit (0);
+int main(int argc, char **argv)
+{
+    if (argc < 2) {
+        fprintf(stderr, "Usage: littcvt file [file ...]\n");
+        return EXIT_FAILURE;
+    }
+    return convert_tape_files(argc - 1, argv + 1, ".new", 0, 0, strip_header);
 }

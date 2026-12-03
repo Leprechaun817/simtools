@@ -5,8 +5,8 @@ BIN=/usr/local/bin
 INSTALL=install
 CC=gcc
 
-$(TOOL): $(TOOL).c
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $(TOOL) $(TOOL).c $(LDLIBS)
+$(TOOL): $(TOOL).c ../support/tape_convert.c ../support/tape_convert.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $(TOOL) $(TOOL).c ../support/tape_convert.c $(LDLIBS)
 
 .PHONY: clean install uninstall
 
