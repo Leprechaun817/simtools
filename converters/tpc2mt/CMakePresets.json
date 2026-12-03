@@ -1,0 +1,33 @@
+{
+  "version": 4,
+  "include": [
+    "../support/ConverterPresets.json"
+  ],
+  "configurePresets": [
+    {
+      "name": "winlibs-x64",
+      "inherits": "winlibs-converter",
+      "binaryDir": "${sourceDir}/../../bld/winlibs-x64/tpc2mt"
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "winlibs-x64",
+      "configurePreset": "winlibs-x64",
+      "jobs": 1
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "winlibs-x64",
+      "configurePreset": "winlibs-x64",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "jobs": 1,
+        "noTestsAction": "error"
+      }
+    }
+  ]
+}
