@@ -164,6 +164,8 @@ char *dirname( char *path ) {
     if( path == NULL || !*path )
         return ".";
     strlcpy( buf, path, sizeof( buf ) );
+    for (p = buf; *p; ++p)
+        if (*p == '\\') *p = '/';
     for( d = buf; *d && *d != ':' && *d != '/'; d++ )
         ;
     if( !*d )
@@ -201,6 +203,8 @@ char *basename( char *path ) {
     if( path == NULL || !*path )
         return ".";
     strlcpy( buf, path, sizeof( buf ) );
+    for (p = buf; *p; ++p)
+        if (*p == '\\') *p = '/';
     for( d = buf; *d && *d != ':' && *d != '/'; d++ )
         ;
     if( !*d )
@@ -369,11 +373,11 @@ static size_t iconv( iconv_t cd,
             }
             *inbytesleft -= 2;
             ip += 2;
-            if( ip[-2] == 0xfe && ip[-1] == 0xff ) {
+            if( (unsigned char)ip[-2] == 0xfe && (unsigned char)ip[-1] == 0xff ) {
                 ics = icc_utf16be;
                 continue;
             }
-            if( ip[-2] == 0xff && ip[-1] == 0xfe ) {
+            if( (unsigned char)ip[-2] == 0xff && (unsigned char)ip[-1] == 0xfe ) {
                 ics = icc_utf16le;
                 continue;
             }
@@ -985,9 +989,9 @@ vhd_hidden(vhd_context_t *ctx, int *hidden)
 			       ctx->file, err));
 			return err;
 		}
-		*hidden = copy.hidden;
+		*hidden = (unsigned char)copy.hidden;
 	} else
-		*hidden = ctx->footer.hidden;
+		*hidden = (unsigned char)ctx->footer.hidden;
 
 	return 0;
 }
@@ -1228,16 +1232,8 @@ vhd_end_of_data(vhd_context_t *ctx, off_t *end)
 uint32_t
 vhd_time(time_t time)
 {
-	struct tm tm;
-	time_t micro_epoch;
-
-	memset(&tm, 0, sizeof(struct tm));
-	tm.tm_year   = 100;
-	tm.tm_mon    = 0;
-	tm.tm_mday   = 1;
-	micro_epoch  = mktime(&tm);
-
-	return (uint32_t)(time - micro_epoch);
+	/* VHD's epoch is UTC, independent of the host timezone/DST. */
+	return (uint32_t)(time - (time_t)946684800);
 }
 
 /* 
@@ -1248,24 +1244,13 @@ size_t
 vhd_time_to_string(uint32_t timestamp, char *target)
 {
 	char *cr;
-	struct tm tm;
-	time_t t1, t2;
+	time_t t2 = (time_t)946684800 + (time_t)timestamp;
 #ifdef _WIN32
-    __time32_t t3;
+    __time64_t t3 = (__time64_t)t2;
 #endif
-	memset(&tm, 0, sizeof(struct tm));
-
-	/* VHD uses an epoch of 12:00AM, Jan 1, 2000.         */
-	/* Need to adjust this to the expected epoch of 1970. */
-	tm.tm_year  = 100;
-	tm.tm_mon   = 0;
-	tm.tm_mday  = 1;
-
-	t1 = mktime(&tm);
-	t2 = t1 + (time_t)timestamp;
 #ifdef _WIN32
-    t3 = (__time32_t)t2;
-    _ctime32_s( target, 26, &t3 );
+    if (_ctime64_s(target, 26, &t3))
+        target[0] = '\0';
 #else
     ctime_r(&t2, target);
 #endif
@@ -2451,8 +2436,11 @@ vhd_footer_offset_at_eof(vhd_context_t *ctx, off_t *off)
 {
 	int err;
 	if ((err = vhd_seek(ctx, 0, SEEK_END)))
-		return errno;
-	*off = vhd_position(ctx) - sizeof(vhd_footer_t);
+		return err;
+	*off = vhd_position(ctx);
+	if (*off < (off_t)sizeof(vhd_footer_t))
+		return -EIO;
+	*off -= sizeof(vhd_footer_t);
 	return 0;
 }
 
@@ -2559,6 +2547,10 @@ vhd_read_block(vhd_context_t *ctx, uint32_t block, char **bufp)
 #endif
 
 	if (end < off + (off_t)ctx->header.block_size) {
+		if (end < off) {
+			err = -EINVAL;
+			goto fail;
+		}
 		size = end - off;
 		memset(buf + size, 0, ctx->header.block_size - size);
 	}
@@ -2851,7 +2843,7 @@ out:
 		VHDLOG((FN,"%s: failed writing batmap: %d\n", ctx->file, err));
 	_aligned_free(buf);
 	_aligned_free(map);
-	return 0;
+	return err;
 }
 
 int
@@ -2872,7 +2864,7 @@ vhd_write_bitmap(vhd_context_t *ctx, uint32_t block, char *bitmap)
 	if (block >= ctx->bat.entries)
 		return -ERANGE;
 
-	if ((unsigned long)bitmap & (VHD_SECTOR_SIZE - 1))
+	if ((uintptr_t)bitmap & (VHD_SECTOR_SIZE - 1))
 		return -EINVAL;
 
 	blk  = ctx->bat.bat[block];
@@ -2911,7 +2903,7 @@ vhd_write_block(vhd_context_t *ctx, uint32_t block, char *data)
 	if (block >= ctx->bat.entries)
 		return -ERANGE;
 
-	if ((unsigned long)data & ~(VHD_SECTOR_SIZE -1))
+	if ((uintptr_t)data & (VHD_SECTOR_SIZE - 1))
 		return -EINVAL;
 
 	blk  = ctx->bat.bat[block];
@@ -3644,8 +3636,9 @@ __vhd_create(const char *name, const char *parent, uint64_t bytes, int type,
 	blks   = (bytes + VHD_BLOCK_SIZE - 1) >> VHD_BLOCK_SHIFT;
 	size   = blks << VHD_BLOCK_SHIFT;
 
-	ctx.fd = open(name, O_WRONLY | O_CREAT | O_BINARY |
-		      O_TRUNC | O_LARGEFILE | O_DIRECT, 0644);
+	/* Creation must never truncate an existing image, including its parent. */
+	ctx.fd = open(name, O_WRONLY | O_CREAT | O_EXCL | O_BINARY |
+		      O_LARGEFILE | O_DIRECT, 0644);
 	if (ctx.fd == -1)
 		return -errno;
 
@@ -3884,8 +3877,8 @@ __raw_read_link(char *filename,
                 n = (uint32_t)size;
 
             err = read( fd, dp, n );
-            if( err != n ) {
-                VHDLOG((FN, "%s: reading of %"PRIu64" returned %d, errno: %d\n",
+            if( err < 0 || (uint32_t)err != n ) {
+                VHDLOG((FN, "%s: reading of %"PRIu32" returned %d, errno: %d\n",
                     filename, n, err, -errno ));
                 _aligned_free( data );
                 err = errno ? -errno : -EIO;

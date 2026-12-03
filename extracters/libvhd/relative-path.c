@@ -39,6 +39,7 @@
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ctype.h>
 
 #include "relative-path.h"
 
@@ -125,20 +126,19 @@ LIBVHD_API char *realpath( const char *path, char *resolved ) {
 LIBVHD_API int asprintf( char **result, const char *fmt, ... ) {
     int len;
     va_list ap;
-    char *np;
-
-    /* It would be better to va_copy() the list and do a prescan,
-     * but va_copy apparently has issues with versions of MS C
-     * still in the field.  This approach is ugly and wasteful, but
-     * should work.  (A KB just isn't what it used to be...)
-     */
-    if( (*result = malloc( 1 * 100 * 1000 + 1 )) == NULL )
+    *result = NULL;
+    va_start(ap, fmt);
+    len = vsnprintf(NULL, 0, fmt, ap);
+    va_end(ap);
+    if (len < 0 || (*result = malloc((size_t)len + 1)) == NULL)
         return -1;
-    va_start( ap, fmt );
-    len = vsprintf( *result, fmt, ap );
-    np = realloc( *result, len + 1 );
-    if( np != NULL )
-        *result = np;
+    va_start(ap, fmt);
+    if (vsnprintf(*result, (size_t)len + 1, fmt, ap) != len) {
+        free(*result);
+        *result = NULL;
+        len = -1;
+    }
+    va_end(ap);
     return len;
 }
 #endif
