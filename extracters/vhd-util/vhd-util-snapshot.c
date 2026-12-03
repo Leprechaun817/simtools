@@ -33,6 +33,7 @@
 #endif
 
 #include "libvhd.h"
+#include "vhd-util-parse.h"
 
 static int
 vhd_util_find_snapshot_target(const char *name, char **result, int *parent_raw)
@@ -136,7 +137,10 @@ vhd_util_snapshot(int argc, char **argv)
 			pname = optarg;
 			break;
 		case 'l':
-			limit = strtol(optarg, NULL, 10);
+			if ((err = vhd_parse_uint(optarg, 0, INT_MAX, &size)))
+				goto usage;
+			limit = (int)size;
+			size = 0;
 			break;
 		case 'm':
 			vhd_flag_set(flags, VHD_FLAG_CREAT_PARENT_RAW);
@@ -193,7 +197,8 @@ vhd_util_snapshot(int argc, char **argv)
 	if (limit && !vhd_flag_test(flags, VHD_FLAG_CREAT_PARENT_RAW)) {
 		int depth;
 
-		err = vhd_util_check_depth(backing, &depth);
+		/* The child is linked to the supplied parent, including empty layers. */
+		err = vhd_util_check_depth(ppath, &depth);
 		if (err)
 			printf("error checking snapshot depth: %d\n", err);
 		else if (depth + 1 > limit) {

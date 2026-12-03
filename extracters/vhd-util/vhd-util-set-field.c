@@ -33,11 +33,12 @@
 #endif
 
 #include "libvhd.h"
+#include "vhd-util-parse.h"
 
 int
 vhd_util_set_field(int argc, char **argv)
 {
-	long value;
+	uint64_t value;
 	int err, c;
 	vhd_context_t vhd;
 	char *name, *field;
@@ -60,8 +61,9 @@ vhd_util_set_field(int argc, char **argv)
 			field = optarg;
 			break;
 		case 'v':
-			err   = 0;
-			value = strtol(optarg, NULL, 10);
+			err = vhd_parse_uint(optarg, 0, 255, &value);
+			if (err)
+				goto usage;
 			break;
 		case 'h':
 		default:
@@ -79,11 +81,6 @@ vhd_util_set_field(int argc, char **argv)
 
 	if (strcmp(field, "hidden")) {
 		printf("invalid field %s\n", field);
-		goto usage;
-	}
-
-	if (value < 0 || value > 255) {
-		printf("invalid value %ld\n", value);
 		goto usage;
 	}
 

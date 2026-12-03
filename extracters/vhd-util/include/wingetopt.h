@@ -65,7 +65,7 @@ extern int getopt_long_only (int __argc, char *const *__argv,
 			     const char *__shortopts,
 		             const struct option *__longopts, int *__longind);
 
-extern int _getopt_internal (int __argc, char *const *__argv,
+extern int _getopt_internal (int arg_count, char *const *arg_values,
 			     const char *__shortopts,
 		             const struct option *__longopts, int *__longind,
 			     int __long_only);

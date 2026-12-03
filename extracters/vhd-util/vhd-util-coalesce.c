@@ -130,10 +130,11 @@ vhd_util_coalesce_block(vhd_context_t *vhd, vhd_context_t *parent,
 done:
 #ifdef _WIN32
     _aligned_free( buf );
+    _aligned_free( map );
 #else
     free( buf );
+    free( map );
 #endif
-    free(map);
 	return err;
 }
 

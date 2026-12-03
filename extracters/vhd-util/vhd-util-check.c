@@ -126,7 +126,9 @@ ok:
 	    footer->crtr_ver > VHD_CURRENT_VERSION)
 		return "unsupported tap creator version";
 
-	if (vhd_chs(footer->curr_size) < footer->geometry)
+	/* QEMU's force_size and other current_size readers use maximum CHS. */
+	if (footer->geometry != GEOM_ENCODE(65535U, 16U, 255U) &&
+	    vhd_chs(footer->curr_size) < footer->geometry)
 		return "geometry too large";
 
 	if (footer->type != HD_TYPE_FIXED   &&
@@ -179,7 +181,7 @@ vhd_util_check_validate_header(int fd, vhd_header_t *header)
 	     eof - sizeof(vhd_footer_t)))
 		return "invalid table offset";
 
-	for (cnt = 0, i = 0; i < sizeof(header->block_size) * 8; i++)
+	for (cnt = 0, i = 0; i < (int)(sizeof(header->block_size) * 8); i++)
 		if ((header->block_size >> i) & 1)
 			cnt++;
 
@@ -377,7 +379,7 @@ vhd_util_check_footer(int fd, vhd_footer_t *footer, int ignore)
 	}
 
 	err = read(fd, buf, 512);
-	if (err != size) {
+	if (err < 0 || (size_t)err != size) {
 		err = (errno ? -errno : -EIO);
 		printf("error reading primary footer: %d\n", err);
 		goto out;
@@ -398,8 +400,7 @@ vhd_util_check_footer(int fd, vhd_footer_t *footer, int ignore)
 	}
 
 	if (primary.type == HD_TYPE_FIXED) {
-		err = 0;
-		goto out;
+		goto ok;
 	}
 
 check_backup:
@@ -414,7 +415,7 @@ check_backup:
 	memset(buf, 0, sizeof(primary));
 
 	err = read(fd, buf, size);
-	if (err != size) {
+	if (err < 0 || (size_t)err != size) {
 		err = (errno ? -errno : -EIO);
 		printf("error reading backup footer: %d\n", err);
 		goto out;
@@ -590,13 +591,13 @@ vhd_util_check_bat(vhd_context_t *vhd)
 			continue;
 
 		if ((off_t)off < eoh) {
-			printf("block %d (offset 0x%x) clobbers headers\n",
+			printf("block %zu (offset 0x%x) clobbers headers\n",
 			       i, off);
 			return -EINVAL;
 		}
 
 		if ((off_t)(off + block_size) > eof) {
-			printf("block %d (offset 0x%x) clobbers footer\n",
+			printf("block %zu (offset 0x%x) clobbers footer\n",
 			       i, off);
 			return -EINVAL;
 		}
@@ -621,8 +622,8 @@ vhd_util_check_bat(vhd_context_t *vhd)
 				err = -EINVAL;
 
 			if (err) {
-				printf("block %d (offset 0x%x) clobbers "
-				       "block %d (offset 0x%x)\n",
+				printf("block %zu (offset 0x%x) clobbers "
+				       "block %zu (offset 0x%x)\n",
 				       i, off, j, joff);
 				return err;
 			}
@@ -662,7 +663,7 @@ vhd_util_check_batmap(vhd_context_t *vhd)
 			continue;
 
 		if (vhd->bat.bat[i] == DD_BLK_UNUSED) {
-			printf("batmap shows unallocated block %d full\n", i);
+			printf("batmap shows unallocated block %zu full\n", i);
 			return -EINVAL;
 		}
 	}

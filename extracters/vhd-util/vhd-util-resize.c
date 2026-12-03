@@ -32,11 +32,13 @@
 #include <unistd.h>
 #include <syslog.h>
 #include <sys/mman.h>
+#define _aligned_free free
 #endif
 #include <string.h>
 #include <inttypes.h>
 
 #include "libvhd-journal.h"
+#include "vhd-util-parse.h"
 
 #ifdef _WIN32
 #define EPRINTF(x) printf x
@@ -93,12 +95,18 @@ vhd_fixed_shrink(vhd_journal_t *journal, uint64_t secs)
 	if (new_eof <= sizeof(vhd_footer_t))
 		return -EINVAL;
 
-	err = ftruncate(vhd->fd, new_eof);
+	err = vhd_journal_add_range(journal, (off_t)new_eof,
+	                            vhd->footer.curr_size - new_eof);
 	if (err)
-		return errno;
+		return err;
+
+	err = ftruncate(vhd->fd, new_eof + sizeof(vhd_footer_t));
+	if (err)
+		return -errno;
 
 	vhd->footer.curr_size = new_eof;
-	return vhd_write_footer(vhd, &vhd->footer);
+	vhd->footer.geometry = vhd_chs(new_eof);
+	return vhd_write_footer_at(vhd, &vhd->footer, (off_t)new_eof);
 }
 
 static int
@@ -150,7 +158,7 @@ vhd_fixed_grow(vhd_journal_t *journal, uint64_t secs)
 {
 	int err;
 	vhd_context_t *vhd;
-	uint64_t size, eof, new_eof;
+	uint64_t size, eof;
 
 	size = vhd_sectors_to_bytes(secs);
 	vhd  = &journal->vhd;
@@ -160,7 +168,7 @@ vhd_fixed_grow(vhd_journal_t *journal, uint64_t secs)
 		goto out;
 
 	eof = vhd_position(vhd);
-	if (eof == (off_t)-1) {
+	if (eof == UINT64_MAX) {
 		err = -errno;
 		goto out;
 	}
@@ -169,13 +177,9 @@ vhd_fixed_grow(vhd_journal_t *journal, uint64_t secs)
 	if (err)
 		goto out;
 
-	new_eof = eof + size;
-	err = vhd_seek(vhd, (off_t)new_eof, SEEK_SET);
-	if (err)
-		goto out;
-
 	vhd->footer.curr_size += size;
-	err = vhd_write_footer(vhd, &vhd->footer);
+	vhd->footer.geometry = vhd_chs(vhd->footer.curr_size);
+	err = vhd_write_footer_at(vhd, &vhd->footer, (off_t)vhd->footer.curr_size);
 	if (err)
 		goto out;
 
@@ -286,7 +290,7 @@ vhd_move_block(vhd_journal_t *journal, uint32_t src, off_t offset)
 	if (err)
 		goto out;
 
-	free(buf);
+	_aligned_free(buf);
 	buf   = NULL;
 	off  += size;
 	size  = (size_t)vhd_sectors_to_bytes(vhd->spb);
@@ -309,7 +313,7 @@ vhd_move_block(vhd_journal_t *journal, uint32_t src, off_t offset)
 			      vhd_sectors_to_bytes(vhd->bm_secs + vhd->spb));
 
 out:
-	free(buf);
+	_aligned_free(buf);
 	return err;
 }
 
@@ -521,7 +525,8 @@ vhd_dynamic_shrink(vhd_journal_t *journal, uint64_t secs)
 	if (!free_list)
 		return -ENOMEM;
 
-	for (i = vhd->bat.entries - 1, j = 0; i >= 0 && j < blocks; i--, j++) {
+	for (i = vhd->bat.entries, j = 0; i > 0 && j < blocks; j++) {
+		--i;
 		uint32_t blk = vhd->bat.bat[i];
 
 		if (blk != DD_BLK_UNUSED) {
@@ -583,17 +588,7 @@ static inline uint32_t
 vhd_next_block_offset(vhd_context_t *vhd)
 {
 	size_t i;
-	uint32_t blk, end, spp, next;
-#ifdef _WIN32
-    SYSTEM_INFO inf;
-
-    GetSystemInfo( &inf );
-    spp = inf.dwPageSize >> VHD_SECTOR_SHIFT;
-#elif defined( _SC_PAGESIZE)
-    spp = sysconf( _SC_PAGESIZE ) >> VHD_SECTOR_SHIFT;
-#else
-    spp = getpagesize() >> VHD_SECTOR_SHIFT;
-#endif
+	uint32_t blk, end, next;
     next = 0;
 
 	for (i = 0; i < vhd->bat.entries; i++) {
@@ -729,7 +724,7 @@ vhd_shift_metadata(vhd_journal_t *journal, off_t eob,
 		if (loc->code == PLAT_CODE_NONE)
 			continue;
 
-		if (loc->data_offset < eob)
+		if (eob >= 0 && loc->data_offset < (uint64_t)eob)
 			continue;
 
 		size = vhd_parent_locator_size(loc);
@@ -784,14 +779,14 @@ vhd_shift_metadata(vhd_journal_t *journal, off_t eob,
 		if (err)
 			goto out;
 
-		free(locators[i]);
+		_aligned_free(locators[i]);
 		locators[i]      = NULL;
 		loc->data_offset = off;
 
 		/* write the new header after writing the new bat */
 	}
 
-	if (vhd_has_batmap(vhd) && vhd->batmap.header.batmap_offset > eob) {
+	if (vhd_has_batmap(vhd) && eob >= 0 && vhd->batmap.header.batmap_offset > (uint64_t)eob) {
 		vhd->batmap.header.batmap_offset += bat_needed;
 
 		/* write the new batmap after writing the new bat */
@@ -1140,8 +1135,9 @@ vhd_util_resize(int argc, char **argv)
 			jname = optarg;
 			break;
 		case 's':
-			err  = 0;
-			size = strtoull(optarg, NULL, 10);
+			err = vhd_parse_uint(optarg, 1, VHD_UTIL_MAX_MIB, &size);
+			if (err)
+				goto usage;
 			break;
 		case 'h':
 		default:

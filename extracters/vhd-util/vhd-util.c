@@ -28,6 +28,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <fcntl.h>
 
 #include "libvhd.h"
 #include "vhd-util.h"
@@ -120,19 +121,24 @@ main(int argc, char *argv[])
 #endif
 
 	ret = 0;
+#ifdef _WIN32
+        /* Binary read commands must not expand LF or interpret Ctrl-Z. */
+        if (_setmode(_fileno(stdout), _O_BINARY) == -1)
+            return EIO;
+#endif
 
         libvhd_set_log_level(-1);
-	if (argc < 2)
+	if (argc < 2 || !strcmp(argv[1], "--help") || !strcmp(argv[1], "-h"))
 		help();
 
 	cargc = argc - 1;
 	cmd   = get_command(argv[1]);
 	if (!cmd) {
 		fprintf(stderr, "invalid COMMAND %s\n", argv[1]);
-		help();
+		return EINVAL;
 	}
 
-	cargv = malloc(sizeof(char *) * cargc);
+	cargv = calloc((size_t)cargc + 1, sizeof(char *));
 	if (!cargv)
 		exit(ENOMEM);
 
@@ -162,7 +168,7 @@ main(int argc, char *argv[])
 	free(cargv);
 
         if( ret )
-            printf( "Failed: (%d): %s\n", ret, strerror( (ret >0)? ret: -ret ) );
+            fprintf(stderr, "Failed: (%d): %s\n", ret, strerror( (ret >0)? ret: -ret ) );
 
 	return (ret >= 0 ? ret : -ret);
 }

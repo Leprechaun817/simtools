@@ -102,6 +102,8 @@ _getopt_initialize (argc, argv, optstring)
      char *const *argv;
      const char *optstring;
 {
+  (void)argc;
+  (void)argv;
   first_nonopt = last_nonopt = optind;
 
   nextchar = NULL;

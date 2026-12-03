@@ -9,6 +9,8 @@
 #include <stdlib.h>
 #include <stddef.h>
 #include <sys/types.h>
+#include <stdio.h>
+#include <limits.h>
 #if defined(_MSC_VER)
 #include <BaseTsd.h>
 typedef SSIZE_T ssize_t;
@@ -23,14 +25,28 @@ typedef SSIZE_T ssize_t;
 
 #define open _open
 #define close _close
+#define lseek _lseeki64
+
+/* The CRT uses int/unsigned int; atomicio requires ssize_t/size_t. */
+static inline ssize_t vhd_win_read(int fd, void *buf, size_t size)
+{
+    return _read(fd, buf, (unsigned int)(size > INT_MAX ? INT_MAX : size));
+}
+static inline ssize_t vhd_win_write(int fd, const void *buf, size_t size)
+{
+    return _write(fd, buf, (unsigned int)(size > INT_MAX ? INT_MAX : size));
+}
+#define read vhd_win_read
+#define write vhd_win_write
 
 static inline int ftruncate(int fd, __int64 length)
 {
- HANDLE fh = (HANDLE)_get_osfhandle(fd);
-
- if (!fh || _lseeki64(fd, length, SEEK_SET))
+ int err = _chsize_s(fd, length);
+ if (err) {
+     errno = err;
      return -1;
- return SetEndOfFile(fh) ? 0 : -1;
+ }
+ return 0;
 }
 
 #define fdatasync fsync
@@ -52,9 +68,6 @@ fsync (int fd)
       err = GetLastError ();
       switch (err)
         {
-        case ERROR_ACCESS_DENIED:
-          return 0;
-
         case ERROR_INVALID_HANDLE:
           errno = EINVAL;
           break;

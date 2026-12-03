@@ -36,8 +36,9 @@
 
 #include "libvhd.h"
 #include "vhd-util.h"
+#include "vhd-util-parse.h"
 
-#define nsize     15
+#define nsize     32
 static char nbuf[nsize];
 
 static inline char *
@@ -378,11 +379,11 @@ vhd_print_bat(vhd_context_t *vhd, uint64_t block, int count, int hex)
 	return 0;
 }
 
-static inline void
+static inline int
 write_full(int fd, void* buf, size_t count)
 {
 	ssize_t num_written = 0;
-	if (!buf) return;
+	if (!buf) return -EINVAL;
 	
 	
 	while(count > 0) {
@@ -392,12 +393,15 @@ write_full(int fd, void* buf, size_t count)
 			if (errno == EINTR) 
 				continue;
 			else
-				return;
+				return -errno;
 		}
+		if (!num_written)
+			return -EIO;
 		
 		count -= num_written;
 		buf = ((char *)buf) + num_written;
 	}
+	return 0;
 }
 
 static int
@@ -422,13 +426,15 @@ vhd_print_bitmap(vhd_context_t *vhd, uint64_t block, int count, int hex)
 		if (err)
 			goto out;
 
-		write_full(STDOUT_FILENO, buf, 
+		err = write_full(STDOUT_FILENO, buf,
 			   (size_t)vhd_sectors_to_bytes(vhd->bm_secs));
 #ifdef _WIN32
 		_aligned_free(buf);
 #else
                 free(buf);
 #endif
+		if (err)
+			goto out;
 	}
 
 	err = 0;
@@ -459,7 +465,11 @@ vhd_test_bitmap(vhd_context_t *vhd, uint64_t sector, int count, int hex)
 
 		if (blk != bm_blk) {
 			bm_blk = blk;
+#ifdef _WIN32
+			_aligned_free(buf);
+#else
 			free(buf);
+#endif
 			buf = NULL;
 
 			if (vhd->bat.bat[blk] != DD_BLK_UNUSED) {
@@ -472,7 +482,7 @@ vhd_test_bitmap(vhd_context_t *vhd, uint64_t sector, int count, int hex)
 		if (vhd->bat.bat[blk] == DD_BLK_UNUSED)
 			bit = 0;
 		else
-			bit = vhd_bitmap_test(vhd, buf, blk);
+			bit = vhd_bitmap_test(vhd, buf, sec);
 
 		printf("block %s: ", conv(hex, blk));
 		printf("sec: %s: %d\n", conv(hex, sec), bit);
@@ -501,9 +511,7 @@ vhd_print_batmap(vhd_context_t *vhd)
 	}
 
 	size = (uint32_t)vhd_sectors_to_bytes(vhd->batmap.header.batmap_size);
-	write_full(STDOUT_FILENO, vhd->batmap.map, size);
-
-	return 0;
+	return write_full(STDOUT_FILENO, vhd->batmap.map, size);
 }
 
 static int
@@ -554,8 +562,14 @@ vhd_print_data(vhd_context_t *vhd, uint64_t block, int count, int hex)
 		if (err)
 			break;
 
-		write_full(STDOUT_FILENO, buf, vhd->header.block_size);
+		err = write_full(STDOUT_FILENO, buf, vhd->header.block_size);
+#ifdef _WIN32
+		_aligned_free(buf);
+#else
 		free(buf);
+#endif
+		if (err)
+			break;
 	}
 
 	return err;
@@ -566,10 +580,12 @@ vhd_read_data(vhd_context_t *vhd, uint64_t sec, int count, int hex)
 {
 	char *buf;
 	uint64_t cur;
-    int err;
+    int err = 0;
     size_t max, secs;
+    (void)hex;
 
-	if (vhd_sectors_to_bytes(sec + count) > vhd->footer.curr_size)
+	if (sec > (vhd->footer.curr_size >> VHD_SECTOR_SHIFT) ||
+	    (uint64_t)count > (vhd->footer.curr_size >> VHD_SECTOR_SHIFT) - sec)
 		return -ERANGE;
 
 	max = MIN((size_t)vhd_sectors_to_bytes(count), VHD_BLOCK_SIZE);
@@ -590,7 +606,9 @@ vhd_read_data(vhd_context_t *vhd, uint64_t sec, int count, int hex)
 		if (err)
 			break;
 
-		write_full(STDOUT_FILENO, buf, (size_t)vhd_sectors_to_bytes(secs));
+		err = write_full(STDOUT_FILENO, buf, (size_t)vhd_sectors_to_bytes(secs));
+		if (err)
+			break;
 
 		cur   += secs;
 		count -= secs;
@@ -668,11 +686,11 @@ static void vhd_print_brief(vhd_context_t *cvhd, char *name) {
                 continue;
             err = vhd_parent_locator_read( vhd, loc, &name );
             if( err ) {
-                printf( "Failed to read parent locator %u", i );
+                printf( "Failed to read parent locator %zu", i );
                 break;
             }
 
-            printf("    Parent location %4d: %s\n", i, name );
+            printf("    Parent location %4zu: %s\n", i, name );
 
             if( pname == NULL ) {
                 err = vhd_find_parent( vhd, name, &pname );
@@ -745,31 +763,39 @@ vhd_util_read(int argc, char **argv)
 			brief = 1;
 			break;
 		case 't':
-			lsec = strtoul(optarg, NULL, 10);
+			if ((err = vhd_parse_uint(optarg, 0, UINT32_MAX, &lsec)))
+				goto usage;
 			break;
 		case 'b':
-			bat = strtoull(optarg, NULL, 10);
+			if ((err = vhd_parse_uint(optarg, 0, UINT32_MAX, &bat)))
+				goto usage;
 			break;
 		case 'm':
-			bitmap = strtoull(optarg, NULL, 10);
+			if ((err = vhd_parse_uint(optarg, 0, UINT32_MAX, &bitmap)))
+				goto usage;
 			break;
 		case 'i':
-			tbitmap = strtoul(optarg, NULL, 10);
+			if ((err = vhd_parse_uint(optarg, 0, UINT32_MAX, &tbitmap)))
+				goto usage;
 			break;
 		case 'a':
 			batmap = 1;
 			break;
 		case 'j':
-			tbatmap = strtoull(optarg, NULL, 10);
+			if ((err = vhd_parse_uint(optarg, 0, UINT32_MAX, &tbatmap)))
+				goto usage;
 			break;
 		case 'd':
-			data = strtoull(optarg, NULL, 10);
+			if ((err = vhd_parse_uint(optarg, 0, UINT32_MAX, &data)))
+				goto usage;
 			break;
 		case 'r':
-			read = strtoull(optarg, NULL, 10);
+			if ((err = vhd_parse_uint(optarg, 0, UINT32_MAX, &read)))
+				goto usage;
 			break;
 		case 'c':
-			count = strtoul(optarg, NULL, 10);
+			if ((err = vhd_parse_uint(optarg, 1, INT_MAX, &count)))
+				goto usage;
 			break;
 		case 'x':
 			hex = 1;
@@ -780,8 +806,10 @@ vhd_util_read(int argc, char **argv)
 		}
 	}
 
-	if (!name || optind != argc)
+	if (!name || optind != argc) {
+		err = -EINVAL;
 		goto usage;
+	}
 
 	err = vhd_open(&vhd, name, VHD_OPEN_RDONLY | VHD_OPEN_IGNORE_DISABLED);
 	if (err) {
@@ -790,7 +818,7 @@ vhd_util_read(int argc, char **argv)
 		return err;
 	}
 
-	err = vhd_get_bat(&vhd);
+	err = vhd_type_dynamic(&vhd) ? vhd_get_bat(&vhd) : 0;
 	if (err) {
 		printf("Failed to get bat for %s: %d\n", name, err);
 		goto out;
@@ -802,49 +830,57 @@ vhd_util_read(int argc, char **argv)
 	if (brief)
             vhd_print_brief(&vhd, name);
 
-	if (lsec != -1) {
+	if (!vhd_type_dynamic(&vhd) &&
+	    (lsec != UINT64_MAX || bat != UINT64_MAX || bitmap != UINT64_MAX ||
+	     tbitmap != UINT64_MAX || batmap != UINT64_MAX ||
+	     tbatmap != UINT64_MAX || data != UINT64_MAX)) {
+		err = -EINVAL;
+		goto out;
+	}
+
+	if (lsec != UINT64_MAX) {
 		err = vhd_print_logical_to_physical(&vhd, lsec, (int)count, hex);
 		if (err)
 			goto out;
 	}
 
-	if (bat != -1) {
+	if (bat != UINT64_MAX) {
 		err = vhd_print_bat(&vhd, bat, (int)count, hex);
 		if (err)
 			goto out;
 	}
 
-	if (bitmap != -1) {
+	if (bitmap != UINT64_MAX) {
 		err = vhd_print_bitmap(&vhd, bitmap, (int)count, hex);
 		if (err)
 			goto out;
 	}
 
-	if (tbitmap != -1) {
+	if (tbitmap != UINT64_MAX) {
 		err = vhd_test_bitmap(&vhd, tbitmap, (int)count, hex);
 		if (err)
 			goto out;
 	}
 
-	if (batmap != -1) {
+	if (batmap != UINT64_MAX) {
 		err = vhd_print_batmap(&vhd);
 		if (err)
 			goto out;
 	}
 
-	if (tbatmap != -1) {
+	if (tbatmap != UINT64_MAX) {
 		err = vhd_test_batmap(&vhd, tbatmap, (int)count, hex);
 		if (err)
 			goto out;
 	}
 
-	if (data != -1) {
+	if (data != UINT64_MAX) {
 		err = vhd_print_data(&vhd, data, (int)count, hex);
 		if (err)
 			goto out;
 	}
 
-	if (read != -1) {
+	if (read != UINT64_MAX) {
 		err = vhd_read_data(&vhd, read, (int)count, hex);
 		if (err)
 			goto out;

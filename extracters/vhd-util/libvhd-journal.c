@@ -31,6 +31,7 @@
 #ifndef _WIN32
 #include <unistd.h>
 #define O_BINARY 0
+#define _aligned_free free
 #endif
 #include <string.h>
 
@@ -75,7 +76,7 @@ vhd_journal_position(vhd_journal_t *j)
 static inline int
 vhd_journal_read(vhd_journal_t *j, void *buf, size_t size)
 {
-	ssize_t ret;
+	size_t ret;
 
 	errno = 0;
 
@@ -89,7 +90,7 @@ vhd_journal_read(vhd_journal_t *j, void *buf, size_t size)
 static inline int
 vhd_journal_write(vhd_journal_t *j, void *buf, size_t size)
 {
-	ssize_t ret;
+	size_t ret;
 
 	errno = 0;
 
@@ -335,7 +336,7 @@ vhd_journal_write_entry(vhd_journal_t *j, vhd_journal_entry_t *entry)
 
 	err = vhd_journal_write(j, &e, sizeof(vhd_journal_entry_t));
 	if (err)
-		err;
+		return err;
 
 	return 0;
 }
@@ -640,7 +641,7 @@ vhd_journal_add_metadata(vhd_journal_t *j)
 		return err;
 
 	if (!vhd_type_dynamic(vhd))
-		return 0;
+		goto done;
 
 	err = vhd_journal_add_header(j);
 	if (err)
@@ -660,6 +661,7 @@ vhd_journal_add_metadata(vhd_journal_t *j)
 			return err;
 	}
 
+done:
 	j->header.journal_data_offset = j->header.journal_eof;
 	return vhd_journal_write_header(j, &j->header);
 }
@@ -1114,7 +1116,7 @@ restore:
 	if (off == (off_t)-1)
 		return -errno;
 
-	if (j->header.journal_data_offset != off)
+	if (off < 0 || j->header.journal_data_offset != (uint64_t)off)
 		return -EINVAL;
 
 	err  = vhd_journal_restore_footer(j, &vhd->footer);
@@ -1294,14 +1296,14 @@ vhd_journal_open(vhd_journal_t *j, const char *file, const char *jfile)
 		goto fail;
 
 	close(vhd->fd);
-	free(vhd->bat.bat);
-	free(vhd->batmap.map);
+	_aligned_free(vhd->bat.bat);
+	_aligned_free(vhd->batmap.map);
 
 	err = vhd_open(vhd, file, VHD_OPEN_RDWR);
 	if (err)
 		goto fail;
 
-	err = vhd_get_bat(vhd);
+	err = vhd_type_dynamic(vhd) ? vhd_get_bat(vhd) : 0;
 	if (err)
 		goto fail;
 
@@ -1366,7 +1368,7 @@ vhd_journal_create(vhd_journal_t *j, const char *file, const char *jfile)
 	if (err)
 		goto fail1;
 
-	err = vhd_get_bat(&j->vhd);
+	err = vhd_type_dynamic(&j->vhd) ? vhd_get_bat(&j->vhd) : 0;
 	if (err)
 		goto fail2;
 
@@ -1410,6 +1412,39 @@ fail2:
 	return err;
 }
 
+/* Preserve bytes that a fixed-image shrink will discard or overwrite. */
+int
+vhd_journal_add_range(vhd_journal_t *j, off_t offset, uint64_t size)
+{
+    char *buf;
+    int err = 0;
+#ifdef _WIN32
+    buf = _aligned_malloc(VHD_BLOCK_SIZE, VHD_SECTOR_SIZE);
+    if (!buf)
+        return -ENOMEM;
+#else
+    err = posix_memalign((void **)&buf, VHD_SECTOR_SIZE, VHD_BLOCK_SIZE);
+    if (err)
+        return -err;
+#endif
+    while (size) {
+        size_t bytes = (size_t)MIN(size, VHD_BLOCK_SIZE);
+        err = vhd_seek(&j->vhd, offset, SEEK_SET);
+        if (err)
+            break;
+        err = vhd_read(&j->vhd, buf, bytes);
+        if (err)
+            break;
+        err = vhd_journal_update(j, offset, buf, bytes, VHD_JOURNAL_ENTRY_TYPE_DATA);
+        if (err)
+            break;
+        size -= bytes;
+        offset += bytes;
+    }
+    _aligned_free(buf);
+    return err ? err : vhd_journal_sync(j);
+}
+
 int
 vhd_journal_add_block(vhd_journal_t *j, uint32_t block, char mode)
 {
@@ -1449,7 +1484,7 @@ vhd_journal_add_block(vhd_journal_t *j, uint32_t block, char mode)
 		err  = vhd_journal_update(j, off, buf, size,
 					  VHD_JOURNAL_ENTRY_TYPE_DATA);
 
-		free(buf);
+		_aligned_free(buf);
 
 		if (err)
 			return err;
@@ -1465,7 +1500,7 @@ vhd_journal_add_block(vhd_journal_t *j, uint32_t block, char mode)
 
 		err  = vhd_journal_update(j, off, buf, size,
 					  VHD_JOURNAL_ENTRY_TYPE_DATA);
-		free(buf);
+		_aligned_free(buf);
 
 		if (err)
 			return err;
@@ -1541,8 +1576,8 @@ vhd_journal_revert(vhd_journal_t *j)
 	}
 
 	close(vhd->fd);
-	free(vhd->bat.bat);
-	free(vhd->batmap.map);
+	_aligned_free(vhd->bat.bat);
+	_aligned_free(vhd->batmap.map);
 
 	err = vhd_open(vhd, file, VHD_OPEN_RDWR);
 	free(file);
@@ -1607,7 +1642,7 @@ vhd_journal_revert(vhd_journal_t *j)
     if( err )
         return err;
 
-	if (!vhd->is_block) {
+    if (!vhd->is_block) {
 		err = ftruncate(vhd->fd, j->header.vhd_footer_offset +
 				sizeof(vhd_footer_t));
 		if (err)

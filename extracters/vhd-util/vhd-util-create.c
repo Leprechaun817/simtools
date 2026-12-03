@@ -32,6 +32,7 @@
 #endif
 
 #include "libvhd.h"
+#include "vhd-util-parse.h"
 
 int
 vhd_util_create(int argc, char **argv)
@@ -57,8 +58,9 @@ vhd_util_create(int argc, char **argv)
 			name = optarg;
 			break;
 		case 's':
-			err  = 0;
-			size = strtoull(optarg, NULL, 10);
+			err = vhd_parse_uint(optarg, 1, VHD_UTIL_MAX_MIB, &size);
+			if (err)
+				goto usage;
 			break;
 		case 'r':
 			sparse = 0;

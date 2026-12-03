@@ -60,6 +60,7 @@ typedef struct vhd_journal {
 int vhd_journal_create(vhd_journal_t *, const char *file, const char *jfile);
 int vhd_journal_open(vhd_journal_t *, const char *file, const char *jfile);
 int vhd_journal_add_block(vhd_journal_t *, uint32_t block, char mode);
+int vhd_journal_add_range(vhd_journal_t *, off_t offset, uint64_t size);
 int vhd_journal_commit(vhd_journal_t *);
 int vhd_journal_revert(vhd_journal_t *);
 int vhd_journal_close(vhd_journal_t *);

@@ -49,6 +49,7 @@
 #endif
 
 #include "libvhd.h"
+#include "vhd-util-parse.h"
 
 TEST_FAIL_EXTERN_VARS;
 
@@ -59,6 +60,7 @@ vhd_util_modify(int argc, char **argv)
 	vhd_context_t vhd;
 	int err, c, size, parent, parent_flags;
 	off_t newsize = 0;
+	uint64_t parsed_size;
 	char *newparent = NULL;
 
 	name       = NULL;
@@ -74,12 +76,12 @@ vhd_util_modify(int argc, char **argv)
 			break;
 		case 's':
 			size = 1;
-			errno = 0;
-			newsize = (off_t)strtoll(optarg, NULL, 10);
-			if (errno) {
+			if (vhd_parse_uint(optarg, 512, INT64_MAX, &parsed_size) ||
+			    parsed_size % 512) {
 				fprintf(stderr, "Invalid size '%s'\n", optarg);
 				goto usage;
 			}
+			newsize = (off_t)parsed_size;
 			break;
 		case 'p':
 			if( parent && strcmp( newparent, optarg ) ) {
