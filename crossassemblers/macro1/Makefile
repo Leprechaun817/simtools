@@ -5,8 +5,8 @@ BIN=/usr/local/bin
 INSTALL=install
 CC=gcc
 
-$(TOOL): $(TOOL).c
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $(TOOL) $(TOOL).c $(LDLIBS)
+$(TOOL): $(TOOL).c ../asm_io.c ../asm_io.h ../../converters/cosy/cosy_output.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $(TOOL) $(TOOL).c ../asm_io.c $(LDLIBS)
 
 .PHONY: clean install uninstall
 

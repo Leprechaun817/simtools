@@ -144,13 +144,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../asm_io.h"
 
 #define LINELEN              96
 #define LIST_LINES_PER_PAGE  60		/* Includes 3 line page header. */
 #define NAMELEN             128
 #define SYMBOL_COLUMNS        5
 #define SYMLEN                7
-/*#define SYMSIG	      4		/* EXP: significant chars in a symbol */
+/* Experimental significant character limit: SYMSIG 4. */
 #define SYMBOL_TABLE_SIZE  8192
 #define MAC_MAX_ARGS         20
 #define MAC_MAX_LENGTH     8192
@@ -169,7 +170,7 @@
 #define CONCISE_UC 074
 
 /* Macro to get the number of elements in an array. */
-#define DIM(a) (sizeof(a)/sizeof(a[0]))
+#define DIM(a) ((int)(sizeof(a)/sizeof(a[0])))
 
 #define ISBLANK(c) ((c==' ') || (c=='\f'))
 #define ISEND(c)   ((c=='\0')|| (c=='\n') || (c == '\t'))
@@ -314,7 +315,11 @@ void	dump_symbols(void);
 
 /* Table of pseudo-ops (directives) which are used to setup the symbol */
 /* table on startup */
-SYM_T pseudos[] =
+static struct opcode_entry {
+  SYMTYP type;
+  char name[SYMLEN];
+  WORD32 val;
+} pseudos[] =
 {
   { PSEUDO,  "consta",	CONSTANTS },
   { PSEUDO,  "define",	DEFINE  },	/* Define macro. */
@@ -336,7 +341,7 @@ SYM_T pseudos[] =
 /* inserted as desired into the initial table. */
 #define DIO 0320000
 #define JMP 0600000
-SYM_T permanent_symbols[] =
+static struct opcode_entry permanent_symbols[] =
 {
   /* Memory Reference Instructions */
   { DEFFIX, "and",    0020000 },
@@ -644,7 +649,7 @@ WORD32  start_addr;			/* Saved start address. */
 BOOL    symtab_print;			/* Print symbol table flag */
 BOOL    xref;
 
-SYM_T   sym_undefined = { UNDEFINED, "", 0 };/* Symbol Table Terminator */
+SYM_T   sym_undefined = { .type = UNDEFINED };/* Symbol Table Terminator */
 
 /* initial data from SIMH v3.0 pdp1_stddev.c (different encoding of UC/LC) */
 #define UC 0100				/* Upper case */
@@ -727,7 +732,7 @@ main( int argc, char *argv[] )
 
     if( symtab == NULL ) {
 	fprintf( stderr, "Could not allocate memory for symbol table.\n");
-	exit( -1 );
+	exit( 1 );
     }
 
     init_symtab();
@@ -752,10 +757,10 @@ main( int argc, char *argv[] )
     errors_pass_1 = errors;
 
     /* Set up for pass two */
-    objectfile = fopen( objectpathname, "wb" );
+    objectfile = asm_begin_object(objectpathname);
     objectsave = objectfile;
 
-    listfile = fopen( listpathname, "w" );
+    listfile = asm_open(listpathname, "w");
     listsave = listfile;
 
     /* XXX punch title into tape! */
@@ -813,22 +818,15 @@ main( int argc, char *argv[] )
     if( xref )
 	printCrossReference();
 
-    fclose( objectfile );
-    fclose( listfile );
-    if( errors == 0 && errors_pass_1 == 0 ) {
-	/* after closing objectfile -- we reuse the FILE *!! */
-	if (sym_dump)
-	    dump_symbols();
-    }
-    else
-	remove( objectpathname );
-
-    return( errors != 0 );
+    asm_close(listfile, listpathname);
+    if (asm_end_object(errors || errors_pass_1)) return 1;
+    if (sym_dump) dump_symbols();
+    return 0;
 } /* main() */
 
 /* read a word from a binary punch file */
 WORD32
-getw(FILE *f)
+read_punch_word(FILE *f)
 {
     int i, c;
     WORD32 w;
@@ -895,14 +893,14 @@ read_symbols(char *fname)
     for (;;) {
 	WORD32 w;
 
-	w = getw(f);
+	w = read_punch_word(f);
 	if (w == -1)
 	    goto err;			/* XXX complain? */
 	if ((w & OP_CODE) == JMP)
 	    break;
 	if ((w & OP_CODE) != DIO)
 	    goto err;			/* XXX complain? */
-	w = getw(f);
+	w = read_punch_word(f);
 	if (w == -1)
 	    goto err;			/* XXX complain? */
     }
@@ -912,7 +910,7 @@ read_symbols(char *fname)
     for (;;) {
 	WORD32 start, end, sum;
 
-	start = getw(f);
+	start = read_punch_word(f);
 	if ((start & OP_CODE) == JMP) {
 	    fclose(f);
 	    return;
@@ -921,14 +919,14 @@ read_symbols(char *fname)
 	if (start == -1 || (start & OP_CODE) != DIO)
 	    goto err;
 
-	end = getw(f);
+	end = read_punch_word(f);
 	if (end == -1 || (end & OP_CODE) != DIO)
 	    goto err;			/* XXX complain? */
 
 	sum = start + end;
 	while (start < end) {
 	    WORD32 sym, val;
-	    sym = getw(f);
+	    sym = read_punch_word(f);
 	    if (sym == -1)
 		goto err;
 	    sum += sym;
@@ -936,7 +934,7 @@ read_symbols(char *fname)
 	    /* XXX handle block boundaries? */
 	    if (start >= end)
 		goto err;
-	    val = getw(f);
+	    val = read_punch_word(f);
 	    if (val == -1)
 		goto err;
 	    /*printf("%06o %06o\n", sym, val);*/
@@ -944,7 +942,7 @@ read_symbols(char *fname)
 	    sum += val;
 	    start++;
 	}
-	start = getw(f);		/* eat checksum XXX verify? */
+	start = read_punch_word(f);		/* eat checksum XXX verify? */
 	if (start == -1)
 	    goto err;
 	/* roll over all the overflows at once */
@@ -1010,12 +1008,15 @@ void getArgs( int argc, char *argv[] )
           break;
 
 	case 'S':
-	  if (ix <= argc)
-	      read_symbols(argv[ix++]);
+	  if (ix >= argc || argv[ix][0] == '-') {
+              fprintf(stderr, "-S requires a symbol tape filename\n");
+              exit(1);
+          }
+          read_symbols(argv[ix++]);
 	  break;
 
         default:
-          fprintf( stderr, "%s: unknown flag: %s\n", argv[0], argv[ix] );
+          fprintf( stderr, "%s: unknown flag: %s\n", argv[0], switches );
           fprintf( stderr, " -d -- dump symbol table\n" );
           fprintf( stderr, " -m -- output macro expansions\n" );
           fprintf( stderr, " -p -- output permanent symbols to file\n" );
@@ -1024,7 +1025,7 @@ void getArgs( int argc, char *argv[] )
           fprintf( stderr, " -S file -- read symbol punch tape\n" );
 	  fprintf( stderr, " -x -- output cross reference to file\n" );
           fflush( stderr );
-          exit( -1 );
+          exit( 1 );
         } /* end switch */
       } /* end for */
     }
@@ -1039,38 +1040,17 @@ void getArgs( int argc, char *argv[] )
   if( pathname == NULL )
   {
     fprintf( stderr, "%s:  no input file specified\n", argv[0] );
-    exit( -1 );
+    exit( 1 );
   }
 
   len = strlen( pathname );
   if( len > NAMELEN - 5 )
   {
     fprintf( stderr, "%s: pathname \"%s\" too long\n", argv[0], pathname );
-    exit( -1 );
+    exit( 1 );
   }
 
-  /* Now make the pathnames */
-  /* Find last '.', if it exists. */
-  jx = len - 1;
-  while( pathname[jx] != '.'  && pathname[jx] != '/'
-      && pathname[jx] != '\\' && jx >= 0 )
-  {
-    jx--;
-  }
-
-  switch( pathname[jx] )
-  {
-  case '.':
-    break;
-
-  case '/':
-  case '\\':
-    jx = len;
-    break;
-
-  default:
-    break;
-  }
+  jx = (int)asm_stem_length(pathname);
 
   /* Add the pathname extensions. */
   strncpy( objectpathname, pathname, jx );
@@ -1089,14 +1069,14 @@ void getArgs( int argc, char *argv[] )
   sympathname[jx] = '\0';
   strcat( sympathname, ".sym" );
 
-  /* Extract the filename from the path. */
-  if( isalpha( pathname[0] ) && pathname[1] == ':' && pathname[2] != '\\' )
-      pathname[1] = '\\';		/* MS-DOS style pathname */
-
-  jx = len - 1;
-  while( pathname[jx] != '/' && pathname[jx] != '\\' && jx >= 0 )
-      jx--;
-  strcpy( filename, &pathname[jx + 1] );
+  strcpy(filename, asm_leaf(pathname));
+  const char *outputs[] = { objectpathname, listpathname, print_permanent_symbols ? permpathname : NULL, sym_dump ? sympathname : NULL };
+  for (ix = filix_start; ix < argc; ++ix)
+    asm_check_input(argv[ix], outputs, DIM(outputs));
+  /* Before the first source, each non-option is an input to -S. */
+  for (ix = 1; ix < filix_start; ++ix)
+    if (argv[ix][0] != '-')
+      asm_check_input(argv[ix], outputs, DIM(outputs));
 } /* getArgs() */
 
 
@@ -1370,7 +1350,7 @@ void onePass() {
     if(( infile = fopen( save_argv[filix_curr], "r" )) == NULL ) {
 	fprintf( stderr, "%s: cannot open \"%s\"\n", save_argv[0],
 		save_argv[filix_curr] );
-	exit( -1 );
+	exit( 1 );
     }
 
     for (;;) {
@@ -1418,7 +1398,7 @@ SYM_T getExpr()
 	switch( line[lexstart] ) {
 	case ' ':
 	    space = TRUE;
-	    /* fall */
+	    /* fall through */
 	case '+':			/* add */
 	    next(1);			/* skip operator */
 	    if (space && ISEND(line[lexstart]))	/* tollerate a trailing space */
@@ -1807,7 +1787,7 @@ SYM_T eval() {
 	break;
     case '+':				/* unary + */
 	next(1);			/* skip op */
-	/* fall */
+	/* fall through */
     default:
 	sym = eval2();
     }
@@ -1876,19 +1856,22 @@ void readLine()
     listed = FALSE;			/* Mark as not listed. */
  READ_LINE:
     if(( fgets( inpline, LINELEN - 1, infile )) == NULL ) {
+        if (ferror(infile)) { perror(save_argv[filix_curr]); exit(1); }
 	filix_curr++;			/* Advance to next file. */
 	if( filix_curr < save_argc ) {	/* More files? */
 	    fclose( infile );
 	    if(( infile = fopen( save_argv[filix_curr], "r" )) == NULL ) {
 		fprintf( stderr, "%s: cannot open \"%s\"\n", save_argv[0],
 			save_argv[filix_curr] );
-		exit( -1 );
+		exit( 1 );
 	    }
 	    list_title_set = FALSE;
 	    goto READ_LINE;
 	}
-	else
-	    end_of_input = TRUE;
+	else {
+            end_of_input = TRUE;
+            return;
+        }
     } /* fgets failed */
 
     ffseen = FALSE;
@@ -2135,7 +2118,7 @@ flushLoader() {
 
     sum = 0;
     PW( DIO | loaderbufstart );
-    PW( DIO | loaderbufstart + loaderbufcount );
+    PW( DIO | (loaderbufstart + loaderbufcount) );
     for (i = 0; i < loaderbufcount; i++)
 	PW( loaderbuf[i] );
 
@@ -2154,8 +2137,8 @@ void punchLocObject( WORD32 loc, WORD32 val )
 {
     if (!rim_mode) {
 	if ((loc & LOADERBUFMASK) == 0 || /* full/force alignment */
-	    loaderbufcount > 0 &&
-	    loc != loaderbufstart + loaderbufcount) /* disjoint */
+	    (loaderbufcount > 0 &&
+	    loc != loaderbufstart + loaderbufcount)) /* disjoint */
 	    flushLoader();
 	if (loaderbufcount == 0)
 	    loaderbufstart = loc;
@@ -2272,7 +2255,7 @@ void printPermanentSymbolTable()
 	    fprintf( permfile, "\t%s=%o\n",
 		     symtab[ix].name, symtab[ix].val );
     }
-    fclose( permfile );
+    asm_close(permfile, permpathname);
 } /* printPermanentSymbolTable */
 
 
@@ -2344,11 +2327,11 @@ void printCrossReference()
 /*  Synopsis:  Prints title and sub-title on top of next page of listing. */
 void topOfForm( char *title, char *sub_title )
 {
-    char temp[10];
+    char temp[32];
 
     list_pageno++;
-    strcpy( temp, s_page );
-    sprintf( temp, "%s %d", s_page, list_pageno );
+
+    snprintf( temp, sizeof(temp), "%s %d", s_page, list_pageno );
 
     if (!listfile)
 	return;
@@ -2650,7 +2633,7 @@ defineMacro() {
     int i;
     int count;
     WORD32  length;
-    WORD32  value;
+    WORD32  value = -1;
     char    termin[SYMLEN];
     char    args[MAC_MAX_ARGS][SYMLEN];	/* macro & arg names */
     char    body[MAC_MAX_LENGTH + 1];
@@ -2743,7 +2726,7 @@ defineMacro() {
 	    length += ll;
 	}
     } /* for */
-    if( error )
+    if (error || value < 0)
 	return;
 
     mdp = calloc(1, sizeof(struct macdef) + length);
@@ -2965,14 +2948,14 @@ void errorLexeme( EMSG_T *mesg, WORD32 col )
 /*  Synopsis:  Display an error message with a given string. */
 void errorSymbol( EMSG_T *mesg, char *name, WORD32 col )
 {
-  char   linecol[12];
+  char   linecol[32];
   char  *s;
 
   if( pass == 2 )
   {
     s = ( name == NULL ) ? "" : name ;
     errors++;
-    sprintf( linecol, ":%d:%d", lineno, col + 1 );
+    snprintf( linecol, sizeof(linecol), ":%d:%d", lineno, col + 1 );
     fprintf( errorfile, "%s%-9s : error:  %s \"%s\" at Loc = %5.5o\n",
 	    filename, linecol, mesg->file, s, clc );
     saveError( mesg->list, col );
@@ -2985,12 +2968,12 @@ void errorSymbol( EMSG_T *mesg, char *name, WORD32 col )
 /*  Synopsis:  Display an error message without a name argument. */
 void errorMessage( EMSG_T *mesg, WORD32 col )
 {
-  char   linecol[12];
+  char   linecol[32];
 
   if( pass == 2 )
   {
     errors++;
-    sprintf( linecol, ":%d:%d", lineno, col + 1 );
+    snprintf( linecol, sizeof(linecol), ":%d:%d", lineno, col + 1 );
     fprintf( errorfile, "%s%-9s : error:  %s at Loc = %5.5o\n",
 	    filename, linecol, mesg->file, clc );
     saveError( mesg->list, col );
@@ -3023,12 +3006,9 @@ dump_symbols(void) {
     int ix;
     WORD32 addr;
 
-    objectfile = fopen( sympathname, "wb" );
-    if (!objectfile) {
-	perror(sympathname);
-	return;
-    }
-
+    objectfile = asm_begin_object(sympathname);
+    rim_mode = FALSE;  /* Symbol tapes always use checksummed loader blocks. */
+    noinput = FALSE;
     punchLeader(0);
     punchLoader();
     punchLeader(5);
@@ -3048,10 +3028,10 @@ dump_symbols(void) {
 	for (i = 0; i < 3; i++) {
 	    char c;
 
-	    c = symtab[ix].name[i];
+	    c = i < (int)strlen(symtab[ix].name) ? symtab[ix].name[i] : 0;
 	    /* XXX leave on NUL? */
 
-	    c = ascii_to_fiodec[tolower(c) & 0177];
+	    c = ascii_to_fiodec[tolower((unsigned char)c) & 0177];
 	    /* XXX check for BAD entries? */
 
 	    /* XXX OR in val<<(3-i)*6?? */
@@ -3064,5 +3044,5 @@ dump_symbols(void) {
     flushLoader();
     punchTriplet( JMP );		/* ??? */
     punchLeader(0);
-    fclose(objectfile);
+    if (asm_end_object(0)) exit(1);
 }
