@@ -24,46 +24,65 @@
    in this Software without prior written authorization from Robert M Supnik.
 */
 
-#include <stddef.h>
+#include "../support/tape_convert.h"
+#include <ctype.h>
 #include <stdlib.h>
-#include <stdio.h>
-#include <string.h>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 
-int main (int argc, char *argv[])
+static int convert_listing(const char *name, FILE *in, FILE *out, size_t unused)
 {
-int i, j, k, word;
-char *ppos, oname[256];
-int fill[256] = { 0 };
-FILE *ifile, *ofile;
+    const unsigned char block_zero[256 * 4] = {0};
+    unsigned long long index = 1;
+    (void)unused;
+#ifdef _WIN32
+    /* The original listing was opened in text mode (including DOS control-Z). */
+    if (_setmode(_fileno(in), _O_TEXT) == -1) {
+        perror(name);
+        return 0;
+    }
+#endif
+    printf("Processing file %s\n", name);
+    if (fwrite(block_zero, 1, sizeof(block_zero), out) != sizeof(block_zero))
+        return 0;
 
-if ((argc < 2) || (argv[0] == NULL)) {
-	printf ("Usage is: verb file [file...]\n");
-	exit (0);  }
+    int ch = fgetc(in);
+    for (;;) {
+        while (isspace(ch))
+            ch = fgetc(in);
+        if (ch == EOF)
+            return !ferror(in);
+        int negative = ch == '-';
+        if (negative || ch == '+')
+            ch = fgetc(in);
+        if (!isdigit(ch)) {
+            fprintf(stderr, "%s: expected a decimal integer at word %llu\n", name, index);
+            return 0;
+        }
+        uint32_t magnitude = 0;
+        uint32_t limit = (uint32_t)INT32_MAX + (unsigned)negative;
+        do {
+            unsigned digit = (unsigned)(ch - '0');
+            if (magnitude > (limit - digit) / 10) {
+                fprintf(stderr, "%s: word %llu is outside the signed 32-bit range\n", name, index);
+                return 0;
+            }
+            magnitude = magnitude * 10 + digit;
+            ch = fgetc(in);
+        } while (isdigit(ch));
+        if (!tape_put_word(out, negative ? 0u - magnitude : magnitude, 4))
+            return 0;
+        index++;
+    }
+}
 
-for (i = 1; i < argc; i++) {
-	strcpy (oname, argv[i]);
-        if ((ppos = strrchr (oname, '.'))) strcpy (ppos, ".dtp");
-        else strcat (oname, ".dtp");
-	ifile = fopen (argv[i], "r");
-	if (ifile == NULL) {
-	    printf ("Error opening file: %s\n", argv[i]);
-	    exit (0);  }
-	ofile = fopen (oname, "wb");
-	if (ofile == NULL) {
-	    printf ("Error opening file: %s\n", oname);
-	    exit (0);  }
-
-	printf ("Processing file %s\n", argv[i]);
-	fwrite (fill, sizeof (int), 256, ofile);
-	for (j = 0;; j++) {
-	    k = fscanf (ifile, "%d", &word);
-	    if (k == EOF) break;
-//	    printf ("%06o\n", word);
-	    fwrite (&word, sizeof (int), 1, ofile);
-	    }
-	fclose (ifile);
-	fclose (ofile);
-	}
-
-return 0;
+int main(int argc, char **argv)
+{
+    if (argc < 2) {
+        fprintf(stderr, "Usage: decsys file [file ...]\n");
+        return EXIT_FAILURE;
+    }
+    return convert_tape_files(argc - 1, argv + 1, ".dtp", 0, 0, convert_listing);
 }
