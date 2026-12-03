@@ -24,66 +24,68 @@
    in this Software without prior written authorization from Robert M Supnik.
 */
 
-#include <stddef.h>
+#include "../support/tpc_io.h"
+#include <inttypes.h>
 #include <stdlib.h>
-#include <stdio.h>
-#include <string.h>
-#define FLPSIZ 65536
-int main (int argc, char *argv[])
+
+static int to_tpc(const char *name, FILE *in, FILE *out, size_t unused)
 {
-int i, k, fc, wc, rc;
-unsigned char bc[4] = { 0 };
-unsigned char buf[FLPSIZ];
-char *progname = argv[0];
-char *ppos, oname[256];
-FILE *ifile, *ofile;
-
-if (argc < 2) {
-    fprintf (stderr, "Usage:  %s file {file2 ...}\n", progname);
-    fprintf (stderr, "This will create a TPC tape image file named file.tpc from the input simh image file\n");
-    exit (0);
+    unsigned char data[65536];
+    struct tape_counts counts = {1, 0};
+    int reported_gap = 0;
+    (void)unused;
+    printf("Processing file %s\n", name);
+    for (;;) {
+        uint32_t head, tail;
+        enum word_status status = tape_get_word(in, 4, &head);
+        if (status == WORD_EOF)
+            return 1;
+        if (status != WORD_OK) {
+            fprintf(stderr, "%s: incomplete SIMH length word\n", name);
+            return 0;
+        }
+        if (head == UINT32_MAX)
+            return tape_put_word(out, UINT16_MAX, 2);
+        if (head == 0) {
+            if (!tape_put_word(out, 0, 2))
+                return 0;
+            report_mark(&counts);
+            continue;
+        }
+        if (head == 0xfffffffe || head == 0xfffeffff) {
+            /* A forward half-gap overlaps the first two bytes of a full gap. */
+            if (head == 0xfffeffff && (tape_get_word(in, 2, &tail) != WORD_OK || tail != 0xffff)) {
+                fprintf(stderr, "%s: incomplete erase gap\n", name);
+                return 0;
+            }
+            if (!reported_gap)
+                fprintf(stderr, "%s: omitting erase gaps in TPC output\n", name);
+            reported_gap = 1;
+            continue;
+        }
+        if (head > UINT16_MAX) {
+            fprintf(stderr, "%s: SIMH word 0x%08" PRIx32 " cannot be represented as a TPC record\n",
+                    name, head);
+            return 0;
+        }
+        size_t bytes = head + (head & 1);
+        if (fread(data, 1, bytes, in) != bytes ||
+            tape_get_word(in, 4, &tail) != WORD_OK || tail != head) {
+            fprintf(stderr, "%s: incomplete record or mismatched trailer in file %llu, record %llu\n",
+                    name, counts.file, counts.records + 1);
+            return 0;
+        }
+        if (!tape_put_word(out, head, 2) || fwrite(data, 1, bytes, out) != bytes)
+            return 0;
+        counts.records++;
     }
+}
 
-for (i = 1; i < argc; i++) {
-	strcpy (oname, argv[i]);
-	if ((ppos = strrchr (oname, '.')))
-		strcpy (ppos, ".tpc");
-	else
-		strcat (oname, ".tpc");
-	ifile = fopen (argv[i], "rb");
-	if (ifile == NULL) {
-		printf ("Error opening file: %s\n", argv[i]);
-		exit (0);  }
-	ofile = fopen (oname, "wb");
-	if (ofile == NULL) {
-		printf ("Error opening file: %s\n", oname);
-		exit (0);  }
-
-	printf ("Processing file %s\n", argv[i]);
-	fc = 1; rc = 0;
-	for (;;) {
-		k = fread (bc, sizeof (char), 4, ifile);
-		if (k == 0) break;
-		if (bc[2] | bc[3]) {
-			printf ("Invalid record size, record %d, size = 0x%02X%02X%02X%02X\n", rc, bc[3], bc[2], bc[1], bc[0]);
-			break;  }
-		wc = ((unsigned int) bc[1] << 8) | (unsigned int) bc[0];
-		wc = (wc + 1) & ~1;
-		fwrite (bc, sizeof (char), 2, ofile);
-		if (wc) {
-			k = fread (buf, sizeof (char), wc, ifile);
-			for ( ; k < wc; k++) buf[k] =0;
-			fwrite (buf, sizeof (char), wc, ofile);
-			k = fread (bc, sizeof (char), 4, ifile);
-			rc++;  }
-		else {	if (rc) printf ("End of file %d, record count = %d\n", fc, rc);
-			else printf ("End of tape\n");
-			fc++;
-			rc = 0;  }
-		}
-	fclose (ifile);
-	fclose (ofile);
-	}
-
-return 0;
+int main(int argc, char **argv)
+{
+    if (argc < 2) {
+        fprintf(stderr, "Usage: mt2tpc file [file ...]\n");
+        return EXIT_FAILURE;
+    }
+    return convert_tape_files(argc - 1, argv + 1, ".tpc", 0, 0, to_tpc);
 }
