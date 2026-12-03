@@ -24,49 +24,22 @@
    in this Software without prior written authorization from Robert M Supnik.
 */
 
-#include <stddef.h>
-#include <stdlib.h>
-#include <stdio.h>
-#include <string.h>
+#include "../support/tape_convert.h"
+#include "../support/text_replace.h"
 
-const char *srem = "e-drive\\";
-
-int main (int argc, char *argv[])
+static int convert(const char *name, FILE *input, FILE *output, size_t unused)
 {
-int i, slen;
-char *ppos, *fpos, *tpos, oname[256], line[256];
-FILE *ifile, *ofile;
+    static const char prefix[] = "e-drive\\";
+    struct replacement rule = {prefix, sizeof(prefix) - 1, ""};
+    (void)unused;
+    return filter_text_lines(name, input, output, &rule, replace_first);
+}
 
-if ((argc < 2) || (argv[0] == NULL)) {
-	printf ("Usage is: strrem file [file...]\n");
-	exit (0);  }
-
-slen = strlen (srem);
-for (i = 1; i < argc; i++) {
-	strcpy (oname, argv[i]);
-        if (ppos = strrchr (oname, '.')) strcpy (ppos, ".new");
-            else strcat (oname, ".new");
-	ifile = fopen (argv[i], "r");
-	if (ifile == NULL) {
-	    printf ("Error opening file: %s\n", argv[i]);
-	    exit (0);  }
-	ofile = fopen (oname, "w");
-	if (ofile == NULL) {
-	    printf ("Error opening file: %s\n", oname);
-	    exit (0);  }
-
-	printf ("Processing file %s\n", argv[i]);
-	while (fgets (line, 255, ifile) != NULL) {
-	    tpos = strstr (line, srem);
-	    if (tpos) {
-		    fpos = tpos + slen;
-		    while (*fpos) *tpos++ = *fpos++;
-            *tpos = 0;
-		    }
-	    fputs (line, ofile);
-	    }
-	fclose (ifile);
-	fclose (ofile);
-	}
-return 0;
+int main(int argc, char **argv)
+{
+    if (argc < 2) {
+        fprintf(stderr, "Usage: strrem file [file ...]\n");
+        return EXIT_FAILURE;
+    }
+    return convert_tape_files(argc - 1, argv + 1, ".new", 0, 0, convert);
 }
