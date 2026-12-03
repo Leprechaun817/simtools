@@ -24,74 +24,57 @@
    in this Software without prior written authorization from Robert M Supnik.
 */
 
-#include <stddef.h>
+#include "../support/tape_convert.h"
 #include <stdlib.h>
-#include <stdio.h>
-#include <string.h>
-#define FLPSIZ 65536
-unsigned char fzero[4] = { 0 };
 
-int dump_rec (FILE *of, int bc, char *buf)
+static int write_gt7_record(FILE *out, const unsigned char *data, size_t size,
+                            unsigned long long *file, unsigned long long *record)
 {
-unsigned char buc[4];
-
-if (((bc == 1) && (buf[0] == 0xF)) ||
-    ((bc == 2) && (buf[0] == 0xF) && (buf[1] == 0xF))) {
-	fwrite (fzero, sizeof (char), 4, of);
-	return 1;  }
-buc[0] = bc & 0xFF;
-buc[1] = (bc >> 8) & 0xFF;
-buc[2] = (bc >> 16) & 0xFF;
-buc[3] = (bc >> 24) & 0xFF;
-fwrite (buc, sizeof (char), 4, of);
-fwrite (buf, sizeof (char), (bc + 1) & ~1, of);
-fwrite (buc, sizeof (char), 4, of);
-return 0;
+    if ((size == 1 || (size == 2 && data[1] == 0x0f)) && data[0] == 0x0f) {
+        if (!tape_put_word(out, 0, 4))
+            return 0;
+        printf("End of file %llu\n", ++*file);
+    } else {
+        if (!tape_put_record(out, data, (uint32_t)size, 0))
+            return 0;
+        printf("Record %llu size %zu\n", ++*record, size);
+    }
+    return 1;
 }
 
-int main (int argc, char *argv[])
+static int convert_gt7(const char *name, FILE *in, FILE *out, size_t unused)
 {
-int i, ch, bc, rc, fc;
-unsigned char buf[FLPSIZ];
-char *ppos, oname[256];
-FILE *ifile, *ofile;
+    unsigned char data[65536];
+    size_t size = 0;
+    unsigned long long file = 0, record = 0;
+    int ch;
+    (void)unused;
+    printf("Processing file %s\n", name);
+    while ((ch = fgetc(in)) != EOF) {
+        if ((ch & 0x80) && size) {
+            if (!write_gt7_record(out, data, size, &file, &record))
+                return 0;
+            size = 0;
+        }
+        if (size == sizeof(data)) {
+            fprintf(stderr, "%s: seven-track record exceeds %zu characters\n", name, sizeof(data));
+            return 0;
+        }
+        data[size++] = (unsigned char)(ch & 0x3f);
+    }
+    if (ferror(in) || (size && !write_gt7_record(out, data, size, &file, &record)))
+        return 0;
+    if (!tape_put_word(out, 0, 4))
+        return 0;
+    printf("End of file %llu\n", file + 1);
+    return 1;
+}
 
-if ((argc < 2) || (argv[0] == NULL)) {
-	printf ("Usage is: verb file [file...]\n");
-	exit (0);  }
-
-for (i = 1; i < argc; i++) {
-	strcpy (oname, argv[i]);
-        if (ppos = strrchr (oname, '.')) strcpy (ppos, ".tap");
-            else strcat (oname, ".tap");
-	ifile = fopen (argv[i], "rb");
-	if (ifile == NULL) {
-	    printf ("Error opening file: %s\n", argv[i]);
-	    exit (0);  }
-	ofile = fopen (oname, "wb");
-	if (ofile == NULL) {
-	    printf ("Error opening file: %s\n", oname);
-	    exit (0);  }
-
-	printf ("Processing file %s\n", argv[i]);
-	for (bc = rc = fc = 0;;) {
-	    ch = fgetc (ifile);
-	    if (ch == EOF) break;
-	    if (ch & 0x80) {
-		if (bc) {
-		    if (dump_rec (ofile, bc, buf))
-			printf ("End of file %d\n", ++fc);
-		    else printf ("Record %d size %d\n", ++rc, bc);
-		    }
-		bc = 0;  }
-	    buf[bc++] = ch & 0x3F;
-	    }
-	fclose (ifile);
-	if (bc) dump_rec (ofile, bc, buf);
-	fwrite (fzero, sizeof (char), 4, ofile);
-	printf ("End of file %d\n", ++fc);
-	fclose (ofile);	
-	}
-
-return 0;
+int main(int argc, char **argv)
+{
+    if (argc < 2) {
+        fprintf(stderr, "Usage: gt7cvt file [file ...]\n");
+        return EXIT_FAILURE;
+    }
+    return convert_tape_files(argc - 1, argv + 1, ".tap", 0, 0, convert_gt7);
 }
