@@ -24,73 +24,106 @@
    in this Software without prior written authorization from Robert M Supnik.
 */
 
-#include <stddef.h>
+#include "../support/tpc_io.h"
+#include <inttypes.h>
 #include <stdlib.h>
-#include <stdio.h>
-#include <string.h>
-#define FLPSIZ 65536
-int main (int argc, char *argv[])
+
+enum alignment { UNDETERMINED, PACKED, PADDED };
+
+/* With a maximum length of 65536 the four bytes of an odd header cannot
+   all be equal. Its repeated trailer uniquely identifies the pad position. */
+static int read_trailer(FILE *in, uint32_t head, enum alignment *layout, int *pad)
 {
-int i, fc, rc;
-unsigned int k, tbc;
-unsigned char bc[4] = { 0 };
-unsigned char bceof[4] = { 0 };
-unsigned char buf[FLPSIZ];
-char *ppos, oname[256];
-FILE *ifile, *ofile;
+    uint32_t tail;
+    if (tape_get_word(in, 4, &tail) != WORD_OK)
+        return 0;
+    *pad = -1;
+    if (!(head & 1))
+        return tail == head;
+    enum alignment actual = PACKED;
+    if (tail != head) {
+        int last = fgetc(in);
+        if (last == EOF || ((tail >> 8) | ((uint32_t)last << 24)) != head)
+            return 0;
+        actual = PADDED;
+        *pad = (int)(tail & 0xff);
+    }
+    if (*layout != UNDETERMINED && *layout != actual)
+        return 0;
+    *layout = actual;
+    return 1;
+}
 
-if ((argc < 2) || (argv[0] == NULL)) {
-	printf ("Usage is: verb file [file...]\n");
-	exit (0);  }
+static int fix_tape(const char *name, FILE *in, FILE *out, size_t unused)
+{
+    unsigned char data[65536];
+    struct tape_counts counts = {1, 0};
+    enum alignment layout = UNDETERMINED;
+    (void)unused;
+    printf("Processing file %s\n", name);
+    for (;;) {
+        uint32_t head;
+        enum word_status status = tape_get_word(in, 4, &head);
+        if (status == WORD_EOF)
+            return 1;
+        if (status != WORD_OK) {
+            fprintf(stderr, "%s: incomplete tape length word\n", name);
+            return 0;
+        }
+        if (head == UINT32_MAX) {
+            /* Everything after logical EOM is outside the repair. Keep it verbatim. */
+            size_t n;
+            if (!tape_put_word(out, head, 4))
+                return 0;
+            while ((n = fread(data, 1, sizeof(data), in)) != 0)
+                if (fwrite(data, 1, n, out) != n)
+                    return 0;
+            return !ferror(in);
+        }
+        if (head == 0 || head == 0xfffffffe) {
+            if (!tape_put_word(out, head, 4))
+                return 0;
+            if (head == 0)
+                report_mark(&counts);
+            continue;
+        }
+        if (head == 0xfffeffff) {
+            uint32_t tail;
+            if (tape_get_word(in, 2, &tail) != WORD_OK || tail != 0xffff) {
+                fprintf(stderr, "%s: incomplete forward erase gap\n", name);
+                return 0;
+            }
+            if (!tape_put_word(out, head, 4) || !tape_put_word(out, tail, 2))
+                return 0;
+            continue;
+        }
+        uint32_t size = head & 0x7fffffff;
+        if (size > sizeof(data)) {
+            fprintf(stderr, "%s: unsupported tape length word 0x%08" PRIx32 "\n", name, head);
+            return 0;
+        }
+        int pad;
+        if (fread(data, 1, size, in) != size || !read_trailer(in, head, &layout, &pad)) {
+            fprintf(stderr, "%s: incomplete record, mismatched trailer or inconsistent odd alignment\n", name);
+            return 0;
+        }
+        printf("Record size = %" PRIu32 "\n", size);
+        if (head == 1) {
+            puts("Record length = 1, ignored");
+            continue;
+        }
+        if (!tape_put_word(out, head, 4) || fwrite(data, 1, size, out) != size ||
+            (pad >= 0 && fputc(pad, out) == EOF) || !tape_put_word(out, head, 4))
+            return 0;
+        counts.records++;
+    }
+}
 
-for (i = 1; i < argc; i++) {
-	strcpy (oname, argv[i]);
-	if ((ppos = strrchr (oname, '.')))
-		strcpy (ppos, ".new");
-	else
-		strcat (oname, ".new");
-	ifile = fopen (argv[i], "rb");
-	if (ifile == NULL) {
-	    printf ("Error opening file: %s\n", argv[i]);
-	    exit (0);  }
-	ofile = fopen (oname, "wb");
-	if (ofile == NULL) {
-	    printf ("Error opening file: %s\n", oname);
-	    exit (0);  }
-
-	printf ("Processing file %s\n", argv[i]);
-	fc = 1; rc = 0;
-	for (;;) {
-	    k = fread (bc, sizeof (char), 4, ifile);
-	    if (k == 0) break;
-	    tbc = ((unsigned int) bc[3] << 24) | ((unsigned int) bc[2] << 16) |
-		((unsigned int) bc[1] << 8) | (unsigned int) bc[0];
-	    if (tbc) {
-		printf ("Record size = %d\n", tbc);
-		if (tbc > FLPSIZ) {
-		    printf ("Record too big\n");
-		    return 0;  }
-		k = fread (buf, sizeof (char), tbc, ifile);
-		for ( ; k < tbc; k++) buf[k] = 0;
-		fread (bc, sizeof (char), 4, ifile);
-		if (tbc > 1) {
-		    fwrite (bc, sizeof (char), 4, ofile);
-		    fwrite (buf, sizeof (char), tbc, ofile);
-		    fwrite (bc, sizeof (char), 4, ofile);
-		    rc++;  }
-		else {
-		    printf ("Record length = 1, ignored\n");
-		    }  }
-	    else {
-		fwrite (bceof, sizeof (char), 4, ofile);
-		if (rc) printf ("End of file %d, record count = %d\n", fc, rc);
-		else printf ("End of tape\n");
-		fc++;
-		rc = 0;  }
-	    }
-	fclose (ifile);
-	fclose (ofile);
-	}
-
-return 0;
+int main(int argc, char **argv)
+{
+    if (argc < 2) {
+        fprintf(stderr, "Usage: mtcvtfix file [file ...]\n");
+        return EXIT_FAILURE;
+    }
+    return convert_tape_files(argc - 1, argv + 1, ".new", 0, 0, fix_tape);
 }
