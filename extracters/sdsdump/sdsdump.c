@@ -24,27 +24,10 @@
    in this Software without prior written authorization from Robert M Supnik.
 */
 
-#include <stddef.h>
-#include <stdlib.h>
+#include <inttypes.h>
 #include <stdio.h>
 
-int getfc (FILE *ifile)
-{
-int k;
-unsigned char by;
-
-k = fread (&by, sizeof (char), 1, ifile);
-if (k == 0) {
-	printf ("End of physical tape\n");
-	return -1;  }
-return by;
-}
-
-int main (int argc, char *argv[])
-{
-int i, k, wc, pos, cc, inrec, wd, op, tag, addr;
-FILE *ifile;
-char *opstr[] = {
+static const char *const opstr[] = {
 	"HLT", "BRU", "EOM", NULL,  NULL,  NULL,  "EOD", NULL,
 	"MIY", "BRI", "MIW", "POT", "ETR", NULL,  "MRG", "EOR",
 	"NOP", NULL,  "OVF", "EXU", NULL,  NULL,  NULL,  NULL,
@@ -54,42 +37,55 @@ char *opstr[] = {
 	"SKR", "MIN", "XMA", "ADM", "MUL", "DIV", "RSH", "LSH",
 	"SKM", "LDX", "SKA", "SKG", "SKD", "LDB", "LDA", "EAX" };
 
-if ((argc < 2) || (argv[0] == NULL)) {
-	printf ("Usage is: verb file [file...]\n");
-	exit (0);  }
+static void print_word(uint64_t position, uint64_t count, unsigned word)
+{
+    unsigned tag = (word >> 21) & 7, op = (word >> 15) & 077;
+    printf("Pos = %" PRIu64 ", cnt = %" PRIu64 ": %08o", position, count, word);
+    if (opstr[op] && (op || !word)) {
+        printf(" [%s%s %o", opstr[op], word & 040000 ? "*" : "", word & 037777);
+        if (tag) printf(",%o", tag);
+        putchar(']');
+    }
+    putchar('\n');
+}
 
-for (i = 1; i < argc; i++) {
-	ifile = fopen (argv[i], "rb");
-	if (ifile == NULL) {
-		printf ("Error opening file: %s\n", argv[i]);
-		exit (0);  }
-	printf ("Processing input file %s\n", argv[i]);
-	inrec = 0; wc = 1;
-	for (pos = wd = cc = 0; ;pos++) {
-		if ((k = getfc (ifile)) < 0) {
-			if (inrec) printf ("Format error\n");
-			break;  }
-		if (k == 0) {
-			if (inrec && cc) printf ("Incomplete word\n");
-			inrec = 0;
-			continue;  }
-		wd = (wd << 6) | (k & 077);
-		cc++;
-		if (cc >= 4) {
-			printf ("Pos = %d, cnt = %d: %08o", pos, wc, wd);
-			tag = (wd >> 21) & 07;
-			op = (wd >> 15) & 077;
-			addr = wd & 037777;
-			if (opstr[op] && ((op != 0) || (wd == 0))) {
-				if (wd & 040000) printf (" [%s* %o", opstr[op], addr);
-				else printf (" [%s %o", opstr[op], addr);
-				if (tag) printf (",%o", tag);
-				printf ("]");  }
-			printf ("\n");
-			cc = wd = 0;
-			wc++;  }
-		}
-	fclose (ifile);
-	}
-return 0;
+static int listing(FILE *in)
+{
+    uint64_t position = 0, count = 1;
+    unsigned word = 0, frames = 0;
+    int c;
+    while ((c = fgetc(in)) != EOF) {
+        if (c) {
+            word = (word << 6) | ((unsigned)c & 077);
+            if (++frames == 4) {
+                print_word(position, count++, word);
+                frames = word = 0;
+            }
+        } else if (frames) {
+            fprintf(stderr, "sdsdump: incomplete word at paper-tape gap, position %" PRIu64 "\n", position);
+            return 1;
+        }
+        ++position;
+    }
+    if (ferror(in)) { perror("sdsdump: input"); return 1; }
+    if (frames) {
+        fprintf(stderr, "sdsdump: incomplete final word at position %" PRIu64 "\n", position);
+        return 1;
+    }
+    puts("End of physical tape");
+    return 0;
+}
+
+int main(int argc, char **argv)
+{
+    if (argc < 2) { fputs("usage: sdsdump file [file ...]\n", stderr); return 1; }
+    int status = 0;
+    for (int i = 1; i < argc; ++i) {
+        FILE *in = fopen(argv[i], "rb");
+        if (!in) { perror(argv[i]); status = 1; continue; }
+        printf("Processing input file %s\n", argv[i]);
+        status |= listing(in);
+        if (fclose(in)) status = 1;
+    }
+    return fflush(stdout) || ferror(stdout) ? 1 : status;
 }
