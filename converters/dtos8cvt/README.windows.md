@@ -1,0 +1,9 @@
+# dtos8cvt on Windows
+
+Run `dtos8cvt file [file ...]` on compact PDP-8 OS/8 DECtape dumps. Each output is a sibling with the final extension replaced by `.dt8`. For example, `dtos8cvt "os8-boot-fort.rktu"` creates `os8-boot-fort.dt8`.
+
+The converter copies each 128-word block (256 bytes) and adds a zero word. It preserves both bytes of every source word, including the upper four container bits. A short final block containing whole words is filled with zero words through word 129. Empty input produces an empty file. An input ending halfway through a word fails and preserves the existing destination. A full 1,474-block tape grows from 377,344 to 380,292 bytes. Run it on the 128-word layout only. [Open SIMH DECtape formats](https://opensimh.org/simdocs/simh_doc.html)
+
+The tests compare every output byte against the PDP-8 archive's separately published 129-word image for the **TD8E Bootable Fortran IV** tape. The archive also provides the compact input. A private copy of the converted tape boots on Open SIMH PDP-8 TD8E and runs the OS/8 directory command. Both compressed references and their download URLs are recorded under the CSPrintf artifacts folder in `SimtoolsArchiveReview/references/dtos8cvt`. [PDP-8 archive catalog](https://www.pdp8online.com/images/images/os8.shtml)
+
+From this folder use the `winlibs-x64` CMake configure, build and CTest presets, then `cmake --install ../../bld/winlibs-x64/dtos8cvt`. Building copies the executable beside its source. The native guest check uses `D:\GitHub\simh\BIN\Win32\pdp8.exe` from the existing console-only WinLibs configuration, built with `cmake --build D:/GitHub/simh/build/winlibs-x64-pdp11 --target pdp8 --parallel 1`. The qualification record is `bld/winlibs-x64/dtos8cvt/qualification.json`. [Windows build workflow](../../WINDOWS-BUILD-WORKFLOW.md)

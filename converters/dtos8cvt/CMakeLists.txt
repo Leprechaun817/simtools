@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.23)
+project(dtos8cvt LANGUAGES C)
+include(../support/Converter.cmake)
+target_sources(dtos8cvt PRIVATE ../support/tape_convert.c)
+install(FILES dtos8cvt.txt DESTINATION share/doc/dtos8cvt)

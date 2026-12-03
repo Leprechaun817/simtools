@@ -24,45 +24,35 @@
    in this Software without prior written authorization from Robert M Supnik.
 */
 
-#include <stddef.h>
+#include "../support/tape_convert.h"
 #include <stdlib.h>
-#include <stdio.h>
 #include <string.h>
-#define BLKSIZ 129
-int main (int argc, char *argv[])
+
+enum { OS8_BLOCK_BYTES = 128 * 2, DT8_BLOCK_BYTES = 129 * 2 };
+
+static int expand_blocks(const char *name, FILE *in, FILE *out, size_t unused)
 {
-int i, k;
-unsigned short buf[BLKSIZ];
-char *ppos, oname[256];
-FILE *ifile, *ofile;
+    unsigned char block[DT8_BLOCK_BYTES];
+    size_t count;
+    (void)unused;
+    printf("Processing file %s\n", name);
+    while ((count = fread(block, 1, OS8_BLOCK_BYTES, in)) != 0) {
+        if (count % 2) {
+            fprintf(stderr, "%s: incomplete two-byte OS/8 word\n", name);
+            return 0;
+        }
+        memset(block + count, 0, sizeof(block) - count);
+        if (fwrite(block, 1, sizeof(block), out) != sizeof(block))
+            return 0;
+    }
+    return !ferror(in);
+}
 
-if ((argc < 2) || (argv[0] == NULL)) {
-	printf ("Usage is: verb file [file...]\n");
-	exit (0);  }
-
-for (i = 1; i < argc; i++) {
-	strcpy (oname, argv[i]);
-        if ((ppos = strrchr (oname, '.'))) strcpy (ppos, ".dt8");
-                else strcat (oname, ".dt8");
-	ifile = fopen (argv[i], "rb");
-	if (ifile == NULL) {
-		printf ("Error opening file: %s\n", argv[i]);
-		exit (0);  }
-	ofile = fopen (oname, "wb");
-	if (ofile == NULL) {
-		printf ("Error opening file: %s\n", oname);
-		exit (0);  }
-
-	printf ("Processing file %s\n", argv[i]);
-	for (;;) {
-		k = fread (buf, sizeof (short), BLKSIZ - 1, ifile);
-		if (k == 0) break;
-		for ( ; k < BLKSIZ; k++) buf[k] = 0;
-		fwrite (buf, sizeof (short), BLKSIZ, ofile);
-		}
-	fclose (ifile);
-	fclose (ofile);
-	}
-
-return 0;
+int main(int argc, char **argv)
+{
+    if (argc < 2) {
+        fprintf(stderr, "Usage: dtos8cvt file [file ...]\n");
+        return EXIT_FAILURE;
+    }
+    return convert_tape_files(argc - 1, argv + 1, ".dt8", 0, 0, expand_blocks);
 }
